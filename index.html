@@ -2829,8 +2829,8 @@ window.EXAM_PAPERS = {
   const CC_GZ_SIZE = { 'clang.wasm': 14998030, 'lld.wasm': 8693582, 'sysroot.tar': 5668741 };
   const CC_GZ_FILES = ['clang.wasm.gz', 'lld.wasm.gz', 'sysroot.tar.gz'];
   const CC_SOURCES = [
-    (f) => 'https://fastly.jsdelivr.net/gh/meizhao123/array-oj@main/cc/dist/' + f,
     (f) => 'https://testingcf.jsdelivr.net/gh/meizhao123/array-oj@main/cc/dist/' + f,
+    (f) => 'https://fastly.jsdelivr.net/gh/meizhao123/array-oj@main/cc/dist/' + f,
     (f) => new URL('./dist/' + f, BASE).href
   ];
   let swRegPromise = null;
@@ -2888,7 +2888,10 @@ window.EXAM_PAPERS = {
         if (res && res.ok && res.body) {
           const reader = res.body.getReader();
           const first = await reader.read();
-          if (first && !first.done && first.value && first.value.length) return { reader, first };
+          if (first && !first.done && first.value && first.value.length) {
+            if (timer) clearTimeout(timer);   // 拿到数据即成功：8 秒限时只针对响应等待阶段，不能中止下载
+            return { reader, first };
+          }
           lastErr = new Error('空响应');
         } else {
           lastErr = new Error('HTTP ' + (res ? res.status : 'null'));
