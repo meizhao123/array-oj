@@ -2883,6 +2883,10 @@ window.EXAM_PAPERS = {
   function preloadUpdate(done) {
     const el = document.getElementById('modeText');
     if (!el) return;
+    if (done === 'partial') {
+      el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器下载未完成（可能网络中断），已下好的部分已保存；刷新页面会继续下载剩余部分。';
+      return;
+    }
     if (done) {
       el.textContent = preloadFromCache
         ? '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已在本地缓存（刷新、重开都不用再下载），可直接判题。'
@@ -2955,7 +2959,9 @@ window.EXAM_PAPERS = {
           preloadBytes += len;
         } catch (e) { /* 预下载失败不影响正常判题 */ }
       }));
-      preloadUpdate(true);
+      // 全部下完并确认已写入缓存才算就绪；网络中断导致没下完时如实提示（已下好的文件已保存，刷新只补缺失的）
+      const after = await Promise.all(CC_GZ_FILES.map((f) => ccGzGet(f)));
+      preloadUpdate(after.every(Boolean) ? true : 'partial');
     })();
     return preloadPromise;
   }
