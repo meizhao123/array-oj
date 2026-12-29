@@ -2785,7 +2785,7 @@ window.EXAM_PAPERS = {
     })();
     return probePromise;
   }
-  window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe };
+  window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload: () => load() };
 })();
 </script>
 <script>
@@ -3413,7 +3413,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     // cc/ 已部署时优先用同源浏览器内编译器：零外网依赖，只要网站能打开就能编译判题
     if (wasmReady) {
       try {
-        if (onProgress) onProgress('正在用浏览器内编译器（离线）编译并运行测试点…');
+        if (onProgress) onProgress('正在用浏览器内编译器（离线）编译并运行测试点…（首次使用需加载约 90MB 编译器，请稍候）');
         const r = await WASM_JUDGE.judge(problem, code, lang, onProgress);
         r.engine = 'wasm';
         return r;
@@ -4316,6 +4316,8 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       $('modeText').textContent = '在线判题模式：已连接本机评测服务（server.py + gcc），C 代码由本机真实编译并逐测试点评分，运行与评测过程以终端窗口展示。';
     } else if (wasmOk) {
       $('modeText').textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），无需联网、不依赖在线服务，只要网站能打开就能真实编译并逐测试点评分；首次运行需加载约 90MB 编译器（加载一次后缓存）。';
+      // 后台预热编译器：用户看题/写代码的工夫就把 ~90MB 编译器下完，点提交时直接判分、不再干等
+      WASM_JUDGE.preload().catch(() => {});
     } else {
       $('modeText').textContent = '在线执行模式：将使用在线执行服务（Compiler Explorer 主引擎，Wandbox / Judge0 备用）编译运行；若网络连不上这些服务，请在本站部署 cc/ 目录以启用浏览器内离线编译器；全部不可用则降级为「参考输出对照」，不判分。';
     }
