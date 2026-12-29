@@ -2611,8 +2611,6 @@ window.EXAM_PAPERS = {
     state = 'loading';
     // 若后台预下载仍在进行，先等它下完（避免判题时重复下载同一批大文件）
     if (preloadPromise) { try { await preloadPromise; } catch (e) { /* 忽略 */ } }
-    // 等 Service Worker 接管当前页：编译器内部对 wasm/sysroot 的请求会命中 Cache Storage，不再重新下载
-    try { await swReady(2500); } catch (e) { /* 忽略 */ }
     loadPromise = (async () => {
       if (location.protocol === 'file:') throw unavailable('需要通过网站访问（单文件直接打开不支持）');
       let ok = false;
@@ -2809,162 +2807,65 @@ window.EXAM_PAPERS = {
     })();
     return probePromise;
   }
-  /* 后台预下载编译器大文件并持久化到 Cache Storage：页面一打开就下，下完存本地；
-     以后刷新/重开页面直接命中本地缓存，不再重复下载 ~90MB，也不再见进度条。
-     编译时由站点根目录 sw.js（Service Worker）对 wasm/sysroot 请求做缓存优先。 */
+  /* 后台预下载编译器大文件：按原始地址 fetch，直接利用浏览器自带的 HTTP 缓存——
+     已下载过的浏览器命中本地缓存瞬间完成（进度条只是走个过场），没缓存过才真正下载；
+     下完之后浏览器会自动持久缓存，刷新、重开都不用再下载（服务器文件未更新时）。
+     注：不再使用 gz / Service Worker / 自建 Cache Storage（已回退）。 */
   let preloadPromise = null;
   let preloadBytes = 0;
-  let preloadFromCache = false;
   const PRELOAD_TOTAL = 94377252; // clang.wasm + lld.wasm + sysroot.tar 字节数（约 90MB）
-  const CC_CACHE = 'aoj-cc-v2';
   const CC_FILES = ['clang.wasm', 'lld.wasm', 'sysroot.tar'];
-  const CC_MIME = { 'clang.wasm': 'application/wasm', 'lld.wasm': 'application/wasm', 'sysroot.tar': 'application/x-tar' };
-  const CC_GZ_CACHE = 'aoj-cc-gz-v1';
-  const CC_GZ_FILES = ['clang.wasm.gz', 'lld.wasm.gz', 'sysroot.tar.gz'];
-  const CC_GZ_TOTAL = 29360353; // 压缩版总字节数（约 28MB，原始体积约 90MB）
-  function ccGzUrl(f) { return new URL('./dist/' + f, BASE).href; }
-  async function ccGzGet(f) {
-    const c = ccCache(); if (!c) return null;
-    try { const cache = await c.open(CC_GZ_CACHE); return (await cache.match(ccGzUrl(f), { ignoreVary: true })) || null; }
-    catch (e) { return null; }
-  }
-  async function ccGzPut(f, buf) {
-    const c = ccCache(); if (!c) return;
-    try {
-      const cache = await c.open(CC_GZ_CACHE);
-      await cache.put(ccGzUrl(f), new Response(buf, { headers: {
-        'Content-Type': 'application/gzip',
-        'Content-Length': String(buf.byteLength)
-      } }));
-    } catch (e) { /* 配额不足或隐私模式：忽略 */ }
-  }
-  let swRegPromise = null;
-  function registerSw() {
-    if (swRegPromise) return swRegPromise;
-    if (!('serviceWorker' in navigator) || location.protocol === 'file:') return Promise.resolve(false);
-    const swUrl = new URL('sw.js', location.href).href;
-    swRegPromise = navigator.serviceWorker.register(swUrl, { scope: './' })
-      .then(() => navigator.serviceWorker.ready).then(() => true).catch(() => false);
-    return swRegPromise;
-  }
-  /* 等 Service Worker 接管当前页面（最多 maxWait 毫秒）；接管后编译器内部请求会命中本地缓存 */
-  function swReady(maxWait) {
-    if (!('serviceWorker' in navigator) || location.protocol === 'file:') return Promise.resolve(false);
-    return new Promise((resolve) => {
-      if (navigator.serviceWorker.controller) return resolve(true);
-      let settled = false;
-      const fin = (v) => { if (settled) return; settled = true; resolve(v); };
-      const timer = setTimeout(() => fin(false), maxWait || 2500);
-      try {
-        navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(timer); fin(true); });
-      } catch (e) { /* ignore */ }
-      registerSw().then(() => {
-        if (navigator.serviceWorker.controller) { clearTimeout(timer); fin(true); }
-      });
-    });
-  }
-  function ccCache() { return (typeof caches !== 'undefined') ? caches : null; }
-  function ccUrl(f) { return new URL('./dist/' + f, BASE).href; }
-  async function ccCacheGet(f) {
-    const c = ccCache(); if (!c) return null;
-    try { const cache = await c.open(CC_CACHE); return (await cache.match(ccUrl(f), { ignoreVary: true })) || null; }
-    catch (e) { return null; }
-  }
-  async function ccCachePut(f, buf) {
-    const c = ccCache(); if (!c) return;
-    try {
-      const cache = await c.open(CC_CACHE);
-      await cache.put(ccUrl(f), new Response(buf, { headers: {
-        'Content-Type': CC_MIME[f] || 'application/octet-stream',
-        'Content-Length': String(buf.byteLength)
-      } }));
-    } catch (e) { /* 配额不足或隐私模式：忽略，下次再下 */ }
-  }
   function preloadUpdate(done) {
     const el = document.getElementById('modeText');
     if (!el) return;
-    if (done === 'partial') {
-      el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器下载未完成（可能网络中断），已下好的部分已保存；刷新页面会继续下载剩余部分。';
-      return;
-    }
     if (done) {
-      el.textContent = preloadFromCache
-        ? '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已在本地缓存（刷新、重开都不用再下载），可直接判题。'
-        : '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已就绪并已保存到本地缓存，以后刷新无需重新下载，可直接判题。';
+      el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已就绪（已存入浏览器缓存，刷新、重开无需重新下载），无需联网也能真实编译并逐测试点评分。';
       return;
     }
-    const totalMb = Math.round(CC_GZ_TOTAL / 1048576);
-    const pct = Math.min(99, Math.round(preloadBytes / CC_GZ_TOTAL * 100));
+    const pct = Math.min(99, Math.round(preloadBytes / PRELOAD_TOTAL * 100));
     const mb = (preloadBytes / 1048576).toFixed(1);
-    el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），首次正在下载并缓存编译器 ' +
-      pct + '%（' + mb + ' / ' + totalMb + ' MB，已压缩）… 只需下载这一次，以后刷新直接用本地缓存；期间也可直接提交（会等下载完自动判题）。';
+    el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），正在准备编译器 ' +
+      pct + '%（' + mb + ' / 90 MB）… 已缓存过的浏览器会瞬间完成；期间也可直接提交（会等准备完自动判题）。';
   }
   function preload() {
     if (preloadPromise) return preloadPromise;
     if (location.protocol === 'file:') return Promise.resolve();
     let lastTick = 0;
-    preloadPromise = (async () => {
-      registerSw();
-      // 1) 老版本已完整缓存原始大文件（约 90MB）→ 直接就绪，不重下
-      const rawHits = await Promise.all(CC_FILES.map((f) => ccCacheGet(f)));
-      if (rawHits.every(Boolean)) {
-        preloadBytes = PRELOAD_TOTAL;
-        preloadFromCache = true;
-        preloadUpdate(true);
-        return;
-      }
-      // 2) 压缩版（约 28MB）已缓存 → 直接就绪，不再走 0→100% 进度
-      const gzHits = await Promise.all(CC_GZ_FILES.map((f) => ccGzGet(f)));
-      if (gzHits.every(Boolean)) {
-        preloadBytes = CC_GZ_TOTAL;
-        preloadFromCache = true;
-        preloadUpdate(true);
-        return;
-      }
-      // 3) 没缓存：下载压缩版并写入 Cache Storage（刷新后不再重复下载）
-      await Promise.all(CC_GZ_FILES.map(async (f, idx) => {
-        try {
-          let res = gzHits[idx];
-          if (!res) {
-            // ?raw=1 让 Service Worker 不拦截本次下载（由这里负责写缓存）
-            res = await fetch(ccGzUrl(f) + '?raw=1', { cache: 'force-cache' });
-            if (!res || !res.ok) return;
-            const chunks = [];
-            let total = 0;
-            if (res.body && res.body.getReader) {
-              const reader = res.body.getReader();
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                chunks.push(value);
-                total += value ? value.length : 0;
-                preloadBytes += value ? value.length : 0;
-                const now = Date.now();
-                if (now - lastTick > 300) { lastTick = now; preloadUpdate(false); }
-              }
-            } else {
-              const ab = await res.arrayBuffer();
-              chunks.push(new Uint8Array(ab));
-              total = ab.byteLength;
-              preloadBytes += ab.byteLength;
-            }
-            const merged = new Uint8Array(total);
-            let off = 0;
-            for (const ch of chunks) { merged.set(ch, off); off += ch.length; }
-            await ccGzPut(f, merged.buffer);
-            return;
+    preloadPromise = Promise.all(CC_FILES.map(async (f) => {
+      try {
+        const res = await fetch(BASE + 'dist/' + f);   // 原始地址：命中浏览器缓存时瞬间完成
+        if (!res || !res.ok) return;
+        if (res.body && res.body.getReader) {
+          const reader = res.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            preloadBytes += value ? value.length : 0;
+            const now = Date.now();
+            if (now - lastTick > 300) { lastTick = now; preloadUpdate(false); }
           }
-          // 这个压缩包已在缓存里（其余缺失）：只累加大小，不重新下载
-          const len = Number(res.headers.get('Content-Length')) || 0;
-          preloadBytes += len;
-        } catch (e) { /* 预下载失败不影响正常判题 */ }
-      }));
-      // 全部下完并确认已写入缓存才算就绪；网络中断导致没下完时如实提示（已下好的文件已保存，刷新只补缺失的）
-      const after = await Promise.all(CC_GZ_FILES.map((f) => ccGzGet(f)));
-      preloadUpdate(after.every(Boolean) ? true : 'partial');
-    })();
+        } else {
+          preloadBytes += PRELOAD_TOTAL / CC_FILES.length;
+        }
+      } catch (e) { /* 预热失败不影响正常判题 */ }
+    })).then(() => {
+      preloadUpdate(true);
+    });
     return preloadPromise;
   }
+  /* 一次性清理旧版自建缓存（Service Worker 与 Cache Storage），避免残留的旧缓存逻辑继续拦截请求 */
+  (async () => {
+    try {
+      if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        regs.forEach((r) => { try { r.unregister(); } catch (e) { /* ignore */ } });
+      }
+      if (typeof caches !== 'undefined') {
+        await caches.delete('aoj-cc-v2');
+        await caches.delete('aoj-cc-gz-v1');
+      }
+    } catch (e) { /* ignore */ }
+  })();
   window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload, preloadReady: () => !!preloadPromise };
 })();
 </script>
@@ -4581,7 +4482,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     } else if (ONLINE) {
       $('modeText').textContent = '在线判题模式：已连接本机评测服务（server.py + gcc），C 代码由本机真实编译并逐测试点评分，运行与评测过程以终端窗口展示。';
     } else if (wasmOk) {
-      $('modeText').textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），无需联网、不依赖在线服务，只要网站能打开就能真实编译并逐测试点评分；编译器首次下载后会保存在本地缓存，以后刷新不再重复下载。';
+      $('modeText').textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），无需联网、不依赖在线服务，只要网站能打开就能真实编译并逐测试点评分；编译器下载一次后会存入浏览器缓存，服务器文件不更新时刷新、重开都无需重复下载。';
       // 后台预热编译器：用户看题/写代码的工夫就把 ~90MB 编译器下完，点提交时直接判分、不再干等
       WASM_JUDGE.preload().catch(() => {});
     } else {
