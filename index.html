@@ -2587,7 +2587,9 @@ window.EXAM_PAPERS = {
   'use strict';
 
   const BASE = new URL('./cc/', location.href).href;
-  const TEST_TIMEOUT_MS = 5000;
+  // 单个测试点运行时间限制 = 题面「时间限制」（默认 2 s），避免死循环每点耗满 5 秒
+  const TEST_TIMEOUT_MS = Math.max(1000, Math.min(10000,
+    Math.round((Number(window.QUESTION_BANK && QUESTION_BANK.meta && QUESTION_BANK.meta.limits && QUESTION_BANK.meta.limits.timeSec) || 2) * 1000)));
   const C_FLAGS = ['-x', 'c', '-std=c11', '-O2', '-fno-exceptions'];
 
   let state = 'idle';        // idle | loading | ready | unavailable
@@ -2687,7 +2689,8 @@ window.EXAM_PAPERS = {
     return workerReady;
   }
 
-  async function runModule(mod, input) {
+  async function runModule(mod, input, limitMs) {
+    const limit = limitMs || TEST_TIMEOUT_MS;
     let w = null;
     try { w = await ensureWorker(mod); }
     catch (e) { return { status: 'RE', output: '', error: (e && e.message) || '浏览器内编译器启动失败', ms: 0 }; }
@@ -2697,8 +2700,8 @@ window.EXAM_PAPERS = {
         if (!pending.has(id)) return;
         pending.delete(id);
         killWorker();   // 硬超时：终止 Worker，死循环不会卡住页面
-        resolve({ status: 'TLE', output: '', error: '运行超时（超过 ' + (TEST_TIMEOUT_MS / 1000) + ' 秒）', ms: TEST_TIMEOUT_MS });
-      }, TEST_TIMEOUT_MS);
+        resolve({ status: 'TLE', output: '', error: '运行超时（超过 ' + (limit / 1000) + ' 秒）', ms: limit });
+      }, limit);
       pending.set(id, { resolve, timer });
       try { w.postMessage({ type: 'run', id, input: input == null ? '' : String(input) }); }
       catch (e) {
@@ -2744,9 +2747,19 @@ window.EXAM_PAPERS = {
     }
     let totalMs = compileMs, passed = 0;
     const cases = [];
+    let tleStopped = false;
     for (let i = 0; i < tests.length; i++) {
       const t = tests[i];
-      const r = await runModule(built.module, t.input);
+      if (tleStopped) {
+        // 某测试点已超时（疑似死循环）：剩余点不再逐个运行，直接标记跳过，避免浪费时间
+        cases.push({
+          index: i, label: '测试点 ' + i + (i === 0 ? '（样例）' : ''), sample: i === 0,
+          status: 'TLE', time: TEST_TIMEOUT_MS, input: t.input, expected: t.output,
+          actual: '', error: '运行超时（因前一测试点超时，疑似死循环，已提前中止后续测试）'
+        });
+        continue;
+      }
+      const r = await runModule(built.module, t.input, TEST_TIMEOUT_MS);
       totalMs += r.ms;
       let status = r.status;
       if (status === 'OK') {
@@ -2755,16 +2768,21 @@ window.EXAM_PAPERS = {
           : (exp.replace(/\s+/g, '') === got.replace(/\s+/g, '') ? 'PE' : 'WA');
       }
       if (status === 'AC') passed++;
+      if (status === 'TLE') tleStopped = true;
       cases.push({
         index: i, label: '测试点 ' + i + (i === 0 ? '（样例）' : ''), sample: i === 0,
         status: status, time: r.ms, input: t.input, expected: t.output,
         actual: r.output || '', error: r.error || ''
       });
-      if (onProgress) onProgress('已运行 ' + (i + 1) + ' / ' + tests.length + ' 个测试点（浏览器内编译）');
+      if (onProgress) onProgress('已运行 ' + (i + 1) + ' / ' + tests.length + ' 个测试点（浏览器内编译）' +
+        (tleStopped ? ' · 检测到超时，已提前中止' : ''));
     }
     const per = problem.score / tests.length;
-    const verdict = passed === cases.length ? 'AC' : (passed > 0 ? 'PA' : 'WA');
-    const verdictCN = { AC: '答案正确', PA: '部分正确', WA: '答案错误' }[verdict];
+    const hasTle = cases.some((c) => c.status === 'TLE');
+    const hasOtherFail = cases.some((c) => c.status !== 'AC' && c.status !== 'TLE');
+    const verdict = passed === cases.length ? 'AC'
+      : (hasTle && !hasOtherFail && passed === 0 ? 'TLE' : (passed > 0 ? 'PA' : 'WA'));
+    const verdictCN = { AC: '答案正确', PA: '部分正确', WA: '答案错误', TLE: '运行超时' }[verdict];
     return {
       verdict: verdict, verdictCN: verdictCN, score: Math.round(passed * per * 10) / 10,
       fullScore: problem.score, passed: passed, total: cases.length, totalTime: totalMs,
@@ -2891,9 +2909,31 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     server: '本机编译器（server.py）',
     online: '在线执行服务（Compiler Explorer / Wandbox / Judge0）',
     wasm: '浏览器内编译器（Clang WASM，离线）',
+    timeout: '超时保护（已按题目时间限制中止）',
     reference: '参考程序（未运行你的代码）'
   };
   let ONLINE = false;                            // 是否有本地判题后端（server.py + 本机 gcc）
+
+  // 题目时间限制（秒）来自题库 meta.limits.timeSec（题面显示「时间限制 2 s」），默认 2 s
+  const TIME_LIMIT_MS = Math.max(1000, Math.min(10000,
+    Math.round((Number(window.QUESTION_BANK && QUESTION_BANK.meta && QUESTION_BANK.meta.limits && QUESTION_BANK.meta.limits.timeSec) || 2) * 1000)));
+  // 整体兜底超时：包含编译/首次下载编译器与在线网络往返的缓冲，防止死循环或引擎卡住时按钮一直转
+  const RUN_HARD_TIMEOUT_MS = 60000;              // 运行调试单次
+  const JUDGE_HARD_TIMEOUT_MS = 60000;            // 提交评测（WASM 路径自身已按单点 2s + 提前中止，远小于此值）
+  function withHardTimeout(promise, ms, onTimeout) {
+    let done = false;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        resolve(onTimeout());
+      }, ms);
+      Promise.resolve(promise).then(
+        (v) => { if (done) return; done = true; clearTimeout(timer); resolve(v); },
+        (e) => { if (done) return; done = true; clearTimeout(timer); reject(e); }
+      );
+    });
+  }
 
   let current = null;
   let filter = 'all';
@@ -3410,7 +3450,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     return await res.json();
   }
 
-  async function runSource(code, lang, input) {
+  async function _runSource(code, lang, input) {
     if (ONLINE) {
       const r = await api('/api/run', { language: lang, code, input });
       if (r.status == null) throw new Error(r.error || '本机判题服务返回异常');
@@ -3447,7 +3487,15 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     throw lastErr || new Error('在线编译服务暂时连不上');
   }
 
-  async function judgeProblem(problem, code, lang, onProgress) {
+  async function runSource(code, lang, input) {
+    return withHardTimeout(_runSource(code, lang, input), RUN_HARD_TIMEOUT_MS, () => ({
+      status: 'TLE', output: '',
+      error: '运行超时：超过题目时间限制 ' + (TIME_LIMIT_MS / 1000) + ' 秒或整体等待上限，疑似死循环，已中止运行。请检查循环条件。',
+      time: TIME_LIMIT_MS, engine: 'timeout'
+    }));
+  }
+
+  async function _judgeProblem(problem, code, lang, onProgress) {
     if (ONLINE) {
       if (onProgress) onProgress('正在提交到本机编译器（gcc）…');
       const r = await api('/api/submit', { problemId: problem.id, language: lang, code });
@@ -3497,6 +3545,23 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       }
     }
     throw lastErr || new Error('在线编译服务暂时连不上');
+  }
+
+  async function judgeProblem(problem, code, lang, onProgress) {
+    return withHardTimeout(_judgeProblem(problem, code, lang, onProgress), JUDGE_HARD_TIMEOUT_MS, () => {
+      const tests = problem.tests || [];
+      const per = problem.score / Math.max(1, tests.length);
+      const cases = tests.map((t, i) => ({
+        index: i, label: '测试点 ' + i + (i === 0 ? '（样例）' : ''), sample: i === 0,
+        status: 'TLE', time: TIME_LIMIT_MS, input: t.input, expected: t.output,
+        actual: '', error: '运行超时：超过题目时间限制 ' + (TIME_LIMIT_MS / 1000) + ' 秒或整体等待上限，疑似死循环，已中止评测。'
+      }));
+      return {
+        verdict: 'TLE', verdictCN: '运行超时', score: 0, fullScore: problem.score,
+        passed: 0, total: cases.length, totalTime: JUDGE_HARD_TIMEOUT_MS,
+        compileError: '', cases: cases, engine: 'timeout'
+      };
+    });
   }
 
   /* ================= 练习：运行与提交 ================= */
