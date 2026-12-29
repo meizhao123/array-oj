@@ -235,6 +235,7 @@ select {
 .verdict.wa, .verdict.ce, .verdict.re { background: var(--red-bg); color: var(--red); border: 1px solid #fecaca; }
 .verdict.pe { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
 .verdict.tle { background: #f5f3ff; color: #7c3aed; border: 1px solid #ddd6fe; }
+.verdict.mle, .verdict.ole, .verdict.multi, .verdict.fpe, .verdict.abrt, .verdict.nzec { background: #f5f3ff; color: #7c3aed; border: 1px solid #ddd6fe; }
 .verdict.ref { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
 .result-summary { font-size: 12.5px; color: var(--text-soft); }
 .result-summary b { color: var(--text); }
@@ -247,6 +248,7 @@ select {
 .status-tag.WA, .status-tag.CE, .status-tag.RE { color: var(--red); }
 .status-tag.PE { color: #d97706; }
 .status-tag.TLE { color: #7c3aed; }
+.status-tag.MLE, .status-tag.OLE, .status-tag.MULTI, .status-tag.FPE, .status-tag.ABRT, .status-tag.NZEC { color: #7c3aed; }
 .case-row.clickable { cursor: pointer; }
 .case-row.clickable:hover { background: #f8fafc; }
 .case-detail { background: #f8fafc; padding: 12px 14px; border-bottom: 1px solid var(--border); }
@@ -2609,6 +2611,8 @@ window.EXAM_PAPERS = {
     state = 'loading';
     // 若后台预下载仍在进行，先等它下完（避免判题时重复下载同一批大文件）
     if (preloadPromise) { try { await preloadPromise; } catch (e) { /* 忽略 */ } }
+    // 等 Service Worker 接管当前页：编译器内部对 wasm/sysroot 的请求会命中 Cache Storage，不再重新下载
+    try { await swReady(2500); } catch (e) { /* 忽略 */ }
     loadPromise = (async () => {
       if (location.protocol === 'file:') throw unavailable('需要通过网站访问（单文件直接打开不支持）');
       let ok = false;
@@ -2805,49 +2809,127 @@ window.EXAM_PAPERS = {
     })();
     return probePromise;
   }
-  /* 后台预下载编译器大文件到浏览器缓存：页面一打开就下，用户看题/写代码的工夫就下完，点提交时无需再等下载。
-     同时在状态条显示真实进度；读完即弃（不占内存），只进 HTTP 缓存；失败不影响正常判题（正常路径会自己再下）。 */
+  /* 后台预下载编译器大文件并持久化到 Cache Storage：页面一打开就下，下完存本地；
+     以后刷新/重开页面直接命中本地缓存，不再重复下载 ~90MB，也不再见进度条。
+     编译时由站点根目录 sw.js（Service Worker）对 wasm/sysroot 请求做缓存优先。 */
   let preloadPromise = null;
   let preloadBytes = 0;
-  const PRELOAD_TOTAL = 94377252; // clang.wasm + lld.wasm + sysroot.tar 解压后总字节数（约 90MB）
+  let preloadFromCache = false;
+  const PRELOAD_TOTAL = 94377252; // clang.wasm + lld.wasm + sysroot.tar 字节数（约 90MB）
+  const CC_CACHE = 'aoj-cc-v2';
+  const CC_FILES = ['clang.wasm', 'lld.wasm', 'sysroot.tar'];
+  const CC_MIME = { 'clang.wasm': 'application/wasm', 'lld.wasm': 'application/wasm', 'sysroot.tar': 'application/x-tar' };
+  let swRegPromise = null;
+  function registerSw() {
+    if (swRegPromise) return swRegPromise;
+    if (!('serviceWorker' in navigator) || location.protocol === 'file:') return Promise.resolve(false);
+    const swUrl = new URL('sw.js', location.href).href;
+    swRegPromise = navigator.serviceWorker.register(swUrl, { scope: './' })
+      .then(() => navigator.serviceWorker.ready).then(() => true).catch(() => false);
+    return swRegPromise;
+  }
+  /* 等 Service Worker 接管当前页面（最多 maxWait 毫秒）；接管后编译器内部请求会命中本地缓存 */
+  function swReady(maxWait) {
+    if (!('serviceWorker' in navigator) || location.protocol === 'file:') return Promise.resolve(false);
+    return new Promise((resolve) => {
+      if (navigator.serviceWorker.controller) return resolve(true);
+      let settled = false;
+      const fin = (v) => { if (settled) return; settled = true; resolve(v); };
+      const timer = setTimeout(() => fin(false), maxWait || 2500);
+      try {
+        navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(timer); fin(true); });
+      } catch (e) { /* ignore */ }
+      registerSw().then(() => {
+        if (navigator.serviceWorker.controller) { clearTimeout(timer); fin(true); }
+      });
+    });
+  }
+  function ccCache() { return (typeof caches !== 'undefined') ? caches : null; }
+  function ccUrl(f) { return new URL('./dist/' + f, BASE).href; }
+  async function ccCacheGet(f) {
+    const c = ccCache(); if (!c) return null;
+    try { const cache = await c.open(CC_CACHE); return (await cache.match(ccUrl(f), { ignoreVary: true })) || null; }
+    catch (e) { return null; }
+  }
+  async function ccCachePut(f, buf) {
+    const c = ccCache(); if (!c) return;
+    try {
+      const cache = await c.open(CC_CACHE);
+      await cache.put(ccUrl(f), new Response(buf, { headers: {
+        'Content-Type': CC_MIME[f] || 'application/octet-stream',
+        'Content-Length': String(buf.byteLength)
+      } }));
+    } catch (e) { /* 配额不足或隐私模式：忽略，下次再下 */ }
+  }
   function preloadUpdate(done) {
     const el = document.getElementById('modeText');
     if (!el) return;
     if (done) {
-      el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已就绪，无需联网也能真实编译并逐测试点评分。';
+      el.textContent = preloadFromCache
+        ? '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已在本地缓存（刷新、重开都不用再下载），可直接判题。'
+        : '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已就绪并已保存到本地缓存，以后刷新无需重新下载，可直接判题。';
       return;
     }
     const pct = Math.min(99, Math.round(preloadBytes / PRELOAD_TOTAL * 100));
     const mb = (preloadBytes / 1048576).toFixed(1);
-    el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），正在后台下载编译器 ' +
-      pct + '%（' + mb + ' / 90 MB）… 首次下载一次即可，期间也可直接提交（会等下载完自动判题）。';
+    el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），首次正在下载并缓存编译器 ' +
+      pct + '%（' + mb + ' / 90 MB）… 只需下载这一次，以后刷新直接用本地缓存；期间也可直接提交（会等下载完自动判题）。';
   }
   function preload() {
     if (preloadPromise) return preloadPromise;
     if (location.protocol === 'file:') return Promise.resolve();
-    const files = ['clang.wasm', 'lld.wasm', 'sysroot.tar'];
+    const files = CC_FILES;
     let lastTick = 0;
-    preloadPromise = Promise.all(files.map(async (f) => {
-      try {
-        const res = await fetch(BASE + 'dist/' + f);
-        if (!res || !res.ok) return;
-        if (res.body && res.body.getReader) {
-          const reader = res.body.getReader();
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            preloadBytes += value ? value.length : 0;
-            const now = Date.now();
-            if (now - lastTick > 300) { lastTick = now; preloadUpdate(false); }
+    preloadPromise = (async () => {
+      registerSw();
+      // 1) 先查持久化缓存：上次已下载并保存过 → 直接就绪，不再走 0→100% 进度
+      const hits = await Promise.all(files.map((f) => ccCacheGet(f)));
+      if (hits.every(Boolean)) {
+        preloadBytes = PRELOAD_TOTAL;
+        preloadFromCache = true;
+        preloadUpdate(true);
+        return;
+      }
+      // 2) 没缓存：下载并写入 Cache Storage（刷新后不再重复下载）
+      await Promise.all(files.map(async (f, idx) => {
+        try {
+          let res = hits[idx];
+          if (!res) {
+            // ?raw=1 让 Service Worker 不拦截本次下载（由这里负责写缓存，避免重复缓存 90MB）
+            res = await fetch(ccUrl(f) + '?raw=1', { cache: 'force-cache' });
+            if (!res || !res.ok) return;
+            const chunks = [];
+            let total = 0;
+            if (res.body && res.body.getReader) {
+              const reader = res.body.getReader();
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                chunks.push(value);
+                total += value ? value.length : 0;
+                preloadBytes += value ? value.length : 0;
+                const now = Date.now();
+                if (now - lastTick > 300) { lastTick = now; preloadUpdate(false); }
+              }
+            } else {
+              const ab = await res.arrayBuffer();
+              chunks.push(new Uint8Array(ab));
+              total = ab.byteLength;
+              preloadBytes += ab.byteLength;
+            }
+            const merged = new Uint8Array(total);
+            let off = 0;
+            for (const ch of chunks) { merged.set(ch, off); off += ch.length; }
+            await ccCachePut(f, merged.buffer);
+            return;
           }
-        } else {
-          const buf = await res.arrayBuffer();
-          preloadBytes += buf.byteLength;
-        }
-      } catch (e) { /* 预下载失败不影响正常判题 */ }
-    })).then(() => {
+          // 这个文件已在缓存里（其余文件缺失）：只累加大小，不重新下载
+          const len = Number(res.headers.get('Content-Length')) || 0;
+          preloadBytes += len;
+        } catch (e) { /* 预下载失败不影响正常判题 */ }
+      }));
       preloadUpdate(true);
-    });
+    })();
     return preloadPromise;
   }
   window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload, preloadReady: () => !!preloadPromise };
@@ -2917,22 +2999,68 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
   // 题目时间限制（秒）来自题库 meta.limits.timeSec（题面显示「时间限制 2 s」），默认 2 s
   const TIME_LIMIT_MS = Math.max(1000, Math.min(10000,
     Math.round((Number(window.QUESTION_BANK && QUESTION_BANK.meta && QUESTION_BANK.meta.limits && QUESTION_BANK.meta.limits.timeSec) || 2) * 1000)));
-  // 整体等待上限：15 秒仍无结果一律报运行超时（TLE），防止死循环或引擎卡住时按钮一直转
-  const RUN_HARD_TIMEOUT_MS = 15000;              // 运行调试单次
-  const JUDGE_HARD_TIMEOUT_MS = 15000;            // 提交评测
-  function withHardTimeout(promise, ms, onTimeout) {
-    let done = false;
+  /* ===== PTA 判题机制（v4）：编译/服务无响应 ≠ 程序运行超时 =====
+     - 每个测试点按题面「时间限制」(TIME_LIMIT_MS) 单独计时，超时才判 TLE（运行超时）
+     - 编译错误 CE 由编译器直接给出，展示编译器输出、0 分、不跑测试点
+     - 判题服务一直没响应（首次加载编译器、网络卡住）只提示「暂未响应 + 重试」，不误报 TLE、不打分
+     - 测试点状态 AC/PA/PE/WA/TLE/RE/MLE 逐点给分，隐藏测试点不给输入 */
+  const COMPILE_IDLE_MS = 45000;   // 编译/加载编译器阶段无进度宽限（首次需下载约 90MB 编译器）
+  const RUN_IDLE_MS = 15000;       // 已进入逐点运行阶段，15 秒无进度视为服务暂未响应
+  const RUN_SRC_MAX_MS = 60000;    // 运行调试总上限
+  const JUDGE_MAX_MS = 120000;     // 提交评测总上限，防止按钮一直转
+  function makeWatchdog() {
+    return {
+      start: Date.now(), last: Date.now(), phase: 'compile',
+      touch(msg) {
+        this.last = Date.now();
+        if (/已运行\s*\d|评测完成/.test(String(msg || ''))) this.phase = 'run';
+      }
+    };
+  }
+  function noResponseError(wd) {
+    const e = new Error('判题服务暂未响应（' + (wd.phase === 'compile' ? '编译/加载编译器' : '运行测试点') +
+      '阶段已等待 ' + Math.round((Date.now() - wd.last) / 1000) + ' 秒）。这不是程序超时，也不计入成绩；点「重试判题」重新评测。');
+    e.noResponse = true;
+    return e;
+  }
+  /* 看门狗只负责「引擎彻底卡住」时给可重试的提示，绝不把结果改成 TLE */
+  function withJudgeWatchdog(promise, wd, maxMs) {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      let done = false;
+      const timer = setInterval(() => {
         if (done) return;
-        done = true;
-        resolve(onTimeout());
-      }, ms);
+        const idleLimit = wd.phase === 'compile' ? COMPILE_IDLE_MS : RUN_IDLE_MS;
+        if (Date.now() - wd.last > idleLimit || Date.now() - wd.start > maxMs) {
+          done = true; clearInterval(timer); reject(noResponseError(wd));
+        }
+      }, 400);
       Promise.resolve(promise).then(
-        (v) => { if (done) return; done = true; clearTimeout(timer); resolve(v); },
-        (e) => { if (done) return; done = true; clearTimeout(timer); reject(e); }
+        (v) => { if (done) return; done = true; clearInterval(timer); resolve(v); },
+        (e) => { if (done) return; done = true; clearInterval(timer); reject(e); }
       );
     });
+  }
+  /* PTA 汇总：全 AC→AC，部分 AC→PA（按通过点给分），0 分→展示失败点最典型状态 */
+  const PTA_FAIL_PRIORITY = ['RE', 'TLE', 'MLE', 'OLE', 'FPE', 'ABRT', 'NZEC', 'WA', 'PE'];
+  function ptaVerdict(r, problem) {
+    if (!r || r.verdict === 'CE' || r.verdict === 'REF') return r;
+    const cases = r.cases || [];
+    if (!cases.length) return r;
+    const passed = cases.filter((c) => c.status === 'AC').length;
+    const per = problem.score / cases.length;
+    let verdict, verdictCN;
+    if (passed === cases.length) { verdict = 'AC'; verdictCN = '答案正确'; }
+    else if (passed > 0) { verdict = 'PA'; verdictCN = '部分正确'; }
+    else {
+      const kinds = new Set(cases.map((c) => c.status).filter((s) => s !== 'AC'));
+      verdict = PTA_FAIL_PRIORITY.find((s) => kinds.has(s)) || [...kinds][0] || 'WA';
+      verdictCN = STATUS_CN[verdict] || verdict;
+    }
+    r.passed = passed; r.total = cases.length;
+    r.verdict = verdict; r.verdictCN = verdictCN;
+    r.score = Math.round(passed * per * 10) / 10;
+    r.fullScore = problem.score;
+    return r;
   }
 
   let current = null;
@@ -3333,7 +3461,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       const statusCN = statusText(c.status, STATUS_CN[c.status]);
       const d = diffHtml(c.expected, c.actual);
       const scoreCell = isRef ? '— / —' : ((c.status === 'AC' ? per : '0.0') + ' / ' + per);
-      const inputBlock = c.sample || c.input != null
+      const inputBlock = c.sample
         ? '<div class="detail-label">输入样例</div><pre class="result-pre">' + esc(c.input || '') + '</pre>'
         : '<div class="hidden-note">隐藏测试点不提供输入。请对照下面的输出差异自行定位程序中的错误。</div>';
       const detail =
@@ -3488,11 +3616,8 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
   }
 
   async function runSource(code, lang, input) {
-    return withHardTimeout(_runSource(code, lang, input), RUN_HARD_TIMEOUT_MS, () => ({
-      status: 'TLE', output: '',
-      error: '运行超时：已等待 15 秒仍无结果，疑似死循环或程序耗时过长，已中止运行。请检查循环条件与输入。',
-      time: TIME_LIMIT_MS, engine: 'timeout'
-    }));
+    const wd = makeWatchdog();
+    return withJudgeWatchdog(_runSource(code, lang, input), wd, RUN_SRC_MAX_MS);
   }
 
   async function _judgeProblem(problem, code, lang, onProgress) {
@@ -3548,19 +3673,10 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
   }
 
   async function judgeProblem(problem, code, lang, onProgress) {
-    return withHardTimeout(_judgeProblem(problem, code, lang, onProgress), JUDGE_HARD_TIMEOUT_MS, () => {
-      const tests = problem.tests || [];
-      const cases = tests.map((t, i) => ({
-        index: i, label: '测试点 ' + i + (i === 0 ? '（样例）' : ''), sample: i === 0,
-        status: 'TLE', time: TIME_LIMIT_MS, input: t.input, expected: t.output,
-        actual: '', error: '运行超时：已等待 15 秒仍无结果，疑似死循环或程序耗时过长，已中止评测。请检查循环条件与输入。'
-      }));
-      return {
-        verdict: 'TLE', verdictCN: '运行超时', score: 0, fullScore: problem.score,
-        passed: 0, total: cases.length, totalTime: JUDGE_HARD_TIMEOUT_MS,
-        compileError: '', cases: cases, engine: 'timeout'
-      };
-    });
+    const wd = makeWatchdog();
+    const progress = (msg) => { wd.touch(msg); if (onProgress) onProgress(msg); };
+    const r = await withJudgeWatchdog(_judgeProblem(problem, code, lang, progress), wd, JUDGE_MAX_MS);
+    return ptaVerdict(r, problem);
   }
 
   /* ================= 练习：运行与提交 ================= */
@@ -3586,6 +3702,11 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       const done = load('ao_done', {});
       if (!done[current.id]) { done[current.id] = 'run'; store('ao_done', done); renderList(); }
     } catch (e) {
+      if (e && e.noResponse) {
+        renderTerminalError('判题服务暂未响应', e.message, null, runCode);
+        toast('判题服务暂未响应，可点「重试一次」');
+        return;
+      }
       const fn = solvers[current.id];
       if (fn) {
         let output; try { output = fn(input); } catch (err) { output = '求解出错：' + err.message; }
@@ -3631,7 +3752,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       toast(r.verdict === 'CE' ? '编译错误，请查看终端里的编译器输出' : '评测完成');
     } catch (e) {
       renderOfflineSubmit();
-      toast('在线编译服务暂时连不上，已改为参考输出对照，可点「重试判题」');
+      toast(e && e.noResponse ? '判题服务暂未响应，可点「重试判题」重新评测' : '在线编译服务暂时连不上，已改为参考输出对照，可点「重试判题」');
     } finally {
       btn.disabled = false; btn.textContent = '提交评测'; $('runBtn').disabled = false;
     }
@@ -4223,7 +4344,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       toast(r.verdict === 'CE' ? '编译错误，请查看终端里的编译器输出' : '评测完成：' + r.score + ' / ' + full + ' 分');
     } catch (e) {
       renderOfflineSubmit(panel);
-      toast('在线编译服务暂时连不上，已改为参考输出对照，可点「重试判题」');
+      toast(e && e.noResponse ? '判题服务暂未响应，可点「重试判题」重新评测' : '在线编译服务暂时连不上，已改为参考输出对照，可点「重试判题」');
     } finally {
       btn.disabled = false; btn.textContent = '提交评测';
       $('runExamBtn').disabled = false;
@@ -4292,7 +4413,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
           result = await judgeProblem(p, code, lang, (msg) => { panel.innerHTML = progressHtml(i, msg); });
         } catch (e) {
           const msg = String((e && e.message) || e);
-          const noService = /未连接任何编译器|在线执行服务|无法连接|网络|不可用|超时|AbortError/i.test(msg);
+          const noService = /未连接任何编译器|在线执行服务|无法连接|网络|不可用|超时|暂未响应|AbortError/i.test(msg);
           if (noService) judgeUnavailable = true;
           result = { verdict: 'ERR', verdictCN: noService ? '判题服务不可用' : '评测失败', score: 0, fullScore: item.score,
             passed: 0, total: p.tests.length, totalTime: 0, cases: [], compileError: '', error: msg };
@@ -4427,7 +4548,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     } else if (ONLINE) {
       $('modeText').textContent = '在线判题模式：已连接本机评测服务（server.py + gcc），C 代码由本机真实编译并逐测试点评分，运行与评测过程以终端窗口展示。';
     } else if (wasmOk) {
-      $('modeText').textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），无需联网、不依赖在线服务，只要网站能打开就能真实编译并逐测试点评分；首次运行需加载约 90MB 编译器（加载一次后缓存）。';
+      $('modeText').textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），无需联网、不依赖在线服务，只要网站能打开就能真实编译并逐测试点评分；编译器首次下载后会保存在本地缓存，以后刷新不再重复下载。';
       // 后台预热编译器：用户看题/写代码的工夫就把 ~90MB 编译器下完，点提交时直接判分、不再干等
       WASM_JUDGE.preload().catch(() => {});
     } else {
