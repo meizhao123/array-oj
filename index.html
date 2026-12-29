@@ -2850,13 +2850,7 @@ window.EXAM_PAPERS = {
     });
     return preloadPromise;
   }
-  function preloadProgress() {
-    const pct = Math.min(99, Math.round(preloadBytes / PRELOAD_TOTAL * 100));
-    const mb = (preloadBytes / 1048576).toFixed(1);
-    // 下载中 = 后台预下载已启动但编译器尚未 ready
-    return { state, downloading: !!preloadPromise && state !== 'ready', pct, mb, bytes: preloadBytes };
-  }
-  window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload, preloadReady: () => !!preloadPromise, preloadProgress };
+  window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload, preloadReady: () => !!preloadPromise };
 })();
 </script>
 <script>
@@ -2923,13 +2917,9 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
   // 题目时间限制（秒）来自题库 meta.limits.timeSec（题面显示「时间限制 2 s」），默认 2 s
   const TIME_LIMIT_MS = Math.max(1000, Math.min(10000,
     Math.round((Number(window.QUESTION_BANK && QUESTION_BANK.meta && QUESTION_BANK.meta.limits && QUESTION_BANK.meta.limits.timeSec) || 2) * 1000)));
-  // 整体兜底超时：包含编译/首次下载编译器与在线网络往返的缓冲，防止死循环或引擎卡住时按钮一直转
-  const RUN_HARD_TIMEOUT_MS = 60000;              // 运行调试单次（编译器已就绪时）
-  const JUDGE_HARD_TIMEOUT_MS = 60000;            // 提交评测（编译器已就绪时；WASM 路径自身已按单点 2s + 提前中止）
-  const DOWNLOAD_HARD_TIMEOUT_MS = 300000;        // 首次下载编译器期间给足 5 分钟，避免慢网被误判为死循环
-  function wasmDownloadPending() {
-    return !!(window.WASM_JUDGE && WASM_JUDGE.preloadProgress && WASM_JUDGE.preloadProgress().downloading);
-  }
+  // 整体等待上限：15 秒仍无结果一律报运行超时（TLE），防止死循环或引擎卡住时按钮一直转
+  const RUN_HARD_TIMEOUT_MS = 15000;              // 运行调试单次
+  const JUDGE_HARD_TIMEOUT_MS = 15000;            // 提交评测
   function withHardTimeout(promise, ms, onTimeout) {
     let done = false;
     return new Promise((resolve, reject) => {
@@ -3498,15 +3488,11 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
   }
 
   async function runSource(code, lang, input) {
-    const downloading = wasmDownloadPending();
-    return withHardTimeout(_runSource(code, lang, input),
-      downloading ? DOWNLOAD_HARD_TIMEOUT_MS : RUN_HARD_TIMEOUT_MS, () => ({
-        status: 'TLE', output: '',
-        error: downloading
-          ? '浏览器内编译器仍在首次下载（约 90MB，当前网络较慢），已等待 5 分钟。请检查网络后刷新页面，下载只需一次，之后即可离线判题。'
-          : '运行超时：超过题目时间限制 ' + (TIME_LIMIT_MS / 1000) + ' 秒或整体等待上限，疑似死循环，已中止运行。请检查循环条件。',
-        time: downloading ? 0 : TIME_LIMIT_MS, engine: 'timeout'
-      }));
+    return withHardTimeout(_runSource(code, lang, input), RUN_HARD_TIMEOUT_MS, () => ({
+      status: 'TLE', output: '',
+      error: '运行超时：已等待 15 秒仍无结果，疑似死循环或程序耗时过长，已中止运行。请检查循环条件与输入。',
+      time: TIME_LIMIT_MS, engine: 'timeout'
+    }));
   }
 
   async function _judgeProblem(problem, code, lang, onProgress) {
@@ -3562,21 +3548,16 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
   }
 
   async function judgeProblem(problem, code, lang, onProgress) {
-    const downloading = wasmDownloadPending();
-    return withHardTimeout(_judgeProblem(problem, code, lang, onProgress),
-      downloading ? DOWNLOAD_HARD_TIMEOUT_MS : JUDGE_HARD_TIMEOUT_MS, () => {
+    return withHardTimeout(_judgeProblem(problem, code, lang, onProgress), JUDGE_HARD_TIMEOUT_MS, () => {
       const tests = problem.tests || [];
-      const per = problem.score / Math.max(1, tests.length);
       const cases = tests.map((t, i) => ({
         index: i, label: '测试点 ' + i + (i === 0 ? '（样例）' : ''), sample: i === 0,
-        status: 'TLE', time: downloading ? 0 : TIME_LIMIT_MS, input: t.input, expected: t.output,
-        actual: '', error: downloading
-          ? '浏览器内编译器仍在首次下载（约 90MB，当前网络较慢），已等待 5 分钟。请检查网络后刷新页面，下载只需一次，之后即可离线判题。'
-          : '运行超时：超过题目时间限制 ' + (TIME_LIMIT_MS / 1000) + ' 秒或整体等待上限，疑似死循环，已中止评测。'
+        status: 'TLE', time: TIME_LIMIT_MS, input: t.input, expected: t.output,
+        actual: '', error: '运行超时：已等待 15 秒仍无结果，疑似死循环或程序耗时过长，已中止评测。请检查循环条件与输入。'
       }));
       return {
-        verdict: 'TLE', verdictCN: downloading ? '编译器下载中' : '运行超时', score: 0, fullScore: problem.score,
-        passed: 0, total: cases.length, totalTime: downloading ? 0 : JUDGE_HARD_TIMEOUT_MS,
+        verdict: 'TLE', verdictCN: '运行超时', score: 0, fullScore: problem.score,
+        passed: 0, total: cases.length, totalTime: JUDGE_HARD_TIMEOUT_MS,
         compileError: '', cases: cases, engine: 'timeout'
       };
     });
@@ -3590,20 +3571,6 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     store('ao_done', done); updateProgress(); renderList();
   }
 
-  // 编译器首次下载期间，在终端 pending 行实时显示进度（下载完成后停止覆盖，交还给正常进度文案）
-  function startPendingDownloadTip(getPendingEl) {
-    let last = '';
-    const id = setInterval(() => {
-      const p = window.WASM_JUDGE && WASM_JUDGE.preloadProgress && WASM_JUDGE.preloadProgress();
-      if (!p || !p.downloading) return;
-      const el = getPendingEl();
-      if (!el) return;
-      const msg = '首次下载浏览器内编译器 ' + p.pct + '%（' + p.mb + ' / 90 MB）… 仅下载一次，网络较慢请耐心等待';
-      if (msg !== last) { el.innerHTML = '<span class="term-spin">◌</span> ' + esc(msg); last = msg; }
-    }, 400);
-    return () => clearInterval(id);
-  }
-
   async function runCode() {
     if (!current) return;
     store(inputKey(current.id), $('customInput').value);
@@ -3613,7 +3580,6 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     $('resultCard').innerHTML = termShell('终端 — 运行调试',
       termCmd('gcc -std=c11 -O2 main.c -o main && ./main') +
       termLine('term-info term-pending', '<span class="term-spin">◌</span> 正在编译运行…'));
-    const stopTip = startPendingDownloadTip(() => $('resultCard').querySelector('.term-pending'));
     try {
       const r = await runSource(practiceEditor.getCode(), currentLang(), input);
       renderRunTerminal(r);
@@ -3629,7 +3595,6 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
         renderTerminalError('运行失败', e.message);
       }
     } finally {
-      stopTip();
       btn.disabled = false; btn.textContent = '运行调试';
     }
   }
@@ -3656,7 +3621,6 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     $('resultCard').innerHTML = termShell('终端 — 提交评测',
       termCmd('gcc -std=c11 -O2 main.c -o main') +
       termLine('term-info term-pending', '<span class="term-spin">◌</span> 正在编译并运行全部测试点…'));
-    const stopTip = startPendingDownloadTip(() => $('resultCard').querySelector('.term-pending'));
     try {
       const r = await judgeProblem(current, code, lang, showProgress);
       renderResult(r);
@@ -3669,7 +3633,6 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       renderOfflineSubmit();
       toast('在线编译服务暂时连不上，已改为参考输出对照，可点「重试判题」');
     } finally {
-      stopTip();
       btn.disabled = false; btn.textContent = '提交评测'; $('runBtn').disabled = false;
     }
   }
@@ -4209,7 +4172,6 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     panel.innerHTML = termShell('终端 — 运行调试',
       termCmd('gcc -std=c11 -O2 main.c -o main && ./main') +
       termLine('term-info term-pending', '<span class="term-spin">◌</span> 正在编译运行…'));
-    const stopTip = startPendingDownloadTip(() => panel.querySelector('.term-pending'));
     try {
       const r = await runSource(examEditor.getCode(), lang, input);
       renderRunTerminal(r, panel);
@@ -4222,8 +4184,6 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       } else {
         renderTerminalError('运行失败', e.message, panel, runExamDebug);
       }
-    } finally {
-      stopTip();
     }
   }
 
@@ -4248,7 +4208,6 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     panel.innerHTML = termShell('终端 — 提交评测（' + p.no + ' ' + p.title + '）',
       termCmd('gcc -std=c11 -O2 main.c -o main') +
       termLine('term-info term-pending', '<span class="term-spin">◌</span> 正在编译并运行全部测试点…'));
-    const stopTip = startPendingDownloadTip(() => panel.querySelector('.term-pending'));
     try {
       const r = await judgeProblem(p, code, lang, showProgress);
       // 分值换算为试卷本题分值（如 10 分），与交卷总分口径一致
@@ -4266,7 +4225,6 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       renderOfflineSubmit(panel);
       toast('在线编译服务暂时连不上，已改为参考输出对照，可点「重试判题」');
     } finally {
-      stopTip();
       btn.disabled = false; btn.textContent = '提交评测';
       $('runExamBtn').disabled = false;
     }
