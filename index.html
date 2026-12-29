@@ -1572,9 +1572,9 @@ select {
     <button class="nav-item" data-view="analysis">做题分析</button>
   </nav>
   <div class="header-progress">
-    <button id="accountBtn" class="account-chip" title="导出 / 导入存档码，换设备接着刷（免登录）" aria-haspopup="dialog">
-      <span id="accAvatar" class="acc-avatar">⇅</span>
-      <span id="accountLabel">存档码</span>
+    <button id="accountBtn" class="account-chip" title="账号名 + 密码登录，进度按账号分开保存" aria-haspopup="dialog">
+      <span id="accAvatar" class="acc-avatar">👤</span>
+      <span id="accountLabel">登录 / 账号</span>
     </button>
     <button id="layoutToggle" class="layout-toggle" title="切换题目与编译区：上下排列 / 左右分栏" aria-pressed="false">
       <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><line x1="10" y1="3.5" x2="10" y2="16.5" stroke="currentColor" stroke-width="1.6"/></svg>
@@ -1832,8 +1832,8 @@ select {
     <div class="acc-brandline">
       <div class="acc-logo" aria-hidden="true">♡</div>
       <div>
-        <h2 id="accTitle">存档码 · 换设备接着刷</h2>
-        <p>导出存档码换设备接着刷，免登录免注册，平时进度自动保存在本机。</p>
+        <h2 id="accTitle">账号登录 · 存档码</h2>
+        <p>输入账号名和密码即可登录，每个账号进度独立保存；换设备用存档码带走进度。</p>
       </div>
     </div>
     <div id="accBody"></div>
@@ -6013,7 +6013,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
         ? '我已经悄悄帮你看过这 <b>' + a.total + '</b> 次提交啦，犯过的小错、常踩的坑和找错技巧都整理在下面，只给你一个人看哦。'
         : '你还没有留下做题记录呢，不过没关系，从现在开始，我会悄悄记住你的每一次努力。') + '</p>' +
       '<div class="an-hero-os">' + esc(anPick(AN_HERO_OS)) + '</div>' +
-      '<div class="an-login-hint"><span>换设备刷题？点右上角「存档码」导出 / 导入，进度和这份小报告一起带走～</span><button class="an-soft-btn" data-open-account="archive">存档码</button></div>' +
+      '<div class="an-login-hint"><span>换设备刷题？点右上角「登录 / 账号」里的存档码导出 / 导入，进度和这份小报告一起带走～</span><button class="an-soft-btn" data-open-account="1">账号 / 存档码</button></div>' +
       '</div>' +
       '<div class="an-hero-art" aria-hidden="true"><div class="an-orbit o1"></div><div class="an-orbit o2"></div><div class="an-core">' +
       AN_PIG_ICON +
@@ -6166,7 +6166,8 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       else switchView(v);
     }));
     host.querySelectorAll('[data-open-account]').forEach((btn) => btn.addEventListener('click', () => {
-      accOpenModal(btn.dataset.openAccount || 'archive');
+      accTabMode = 'login';
+      accOpenModal();
     }));
   }
 
@@ -6180,14 +6181,96 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
   }
 
   /* ================================================================
-     存档码（本地导出 / 导入，跨设备带走进度）
-     免登录、免注册、免联网；所有进度默认存本机浏览器
+     本地账号系统（账号名 + 密码，免微信 / 免云服务 / 免配置）
+     账号表 ao_users_v1、会话 ao_session_v1、每账号独立进度 ao_user_data_v1
+     游客进度 ao_guest_snap_v1；存档码用于换设备带走某个账号的进度
      ================================================================ */
+  const USERS_KEY = 'ao_users_v1';
+  const SESSION_KEY = 'ao_session_v1';
+  const USER_DATA_KEY = 'ao_user_data_v1';
+  const GUEST_SNAP_KEY = 'ao_guest_snap_v1';
   let accApplying = false;
   let accSeeding = false;
-  let accSession = null;          // 保留变量，供做题分析页判断（始终为 null，即纯本地模式）
+  let accPersisting = false;
+  let accPersistTimer = null;
+  let accSession = null;          // 登录时为 { username }，未登录为 null
 
-  function accConfigured() { return false; }
+  function accConfigured() { return true; }   // 本地账号系统始终可用
+  function accUsers() { return load(USERS_KEY, {}) || {}; }
+  function accSaveUsers(u) { store(USERS_KEY, u); }
+  function accKeyOf(name) { return String(name || '').trim().toLowerCase(); }
+  function accMe() { return accSession ? accSession.username : ''; }
+  function accBucket() { return accMe() ? accKeyOf(accMe()) : '__guest__'; }
+
+  function accRandSalt() {
+    const bytes = new Uint8Array(8);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  async function accHashPwd(pwd, salt) {
+    const txt = 'aoj|' + salt + '|' + String(pwd);
+    if (window.crypto && crypto.subtle && typeof TextEncoder === 'function') {
+      try {
+        const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(txt));
+        return 'sha256:' + Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      } catch (e) { /* fall through */ }
+    }
+    // file:// 等非安全上下文降级（纯本地防明文，非高强度加密）
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < txt.length; i++) { h ^= txt.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return 'f1:' + h.toString(16);
+  }
+
+  // 把当前标准键（正在使用的进度）打包存到当前身份的独立槽位
+  function accPersistCurrent() {
+    if (accApplying || accSeeding || accPersisting) return;
+    accPersisting = true;
+    try {
+      const snap = accBuildSnapshot();
+      if (accMe()) {
+        const all = load(USER_DATA_KEY, {}) || {};
+        all[accBucket()] = snap;
+        localStorage.setItem(USER_DATA_KEY, JSON.stringify(all));
+      } else {
+        localStorage.setItem(GUEST_SNAP_KEY, JSON.stringify(snap));
+      }
+    } catch (e) { /* ignore */ }
+    finally { accPersisting = false; }
+  }
+  function accSchedulePersist() {
+    if (accPersistTimer) return;
+    accPersistTimer = setTimeout(() => { accPersistTimer = null; accPersistCurrent(); }, 600);
+  }
+  // 切换身份：先存当前，再载入目标账号快照（空账号则载入空快照）
+  function accSwitchIdentity(name) {
+    if (accPersistTimer) { clearTimeout(accPersistTimer); accPersistTimer = null; }
+    accPersistCurrent();
+    const prev = accMe();
+    const next = name ? String(name).trim() : '';
+    if (next) {
+      accSession = { username: next };
+      localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      const all = load(USER_DATA_KEY, {}) || {};
+      const snap = all[accKeyOf(next)] || { v: 3, done: {}, records: [], history: [], exams: [], inputs: {}, drafts: {}, wrong: {} };
+      accApplySnapshot(snap);
+    } else {
+      accSession = null;
+      localStorage.removeItem(SESSION_KEY);
+      const guest = load(GUEST_SNAP_KEY, null);
+      accApplySnapshot(guest || { v: 3, done: {}, records: [], history: [], exams: [], inputs: {}, drafts: {}, wrong: {} });
+    }
+    accUpdateChip();
+    // 切换身份后把当前题的编辑器内容同步为该账号自己的草稿
+    try {
+      if (typeof current !== 'undefined' && current && typeof practiceEditor !== 'undefined' && practiceEditor &&
+          typeof practiceEditor.setCode === 'function' && typeof codeKey === 'function') {
+        practiceEditor.setCode(load(codeKey(current.id, currentLang()), ''));
+      }
+    } catch (e) { /* ignore */ }
+    if (typeof scheduleAnalysisRender === 'function') scheduleAnalysisRender();
+    return prev;
+  }
 
   function accPidFromCodeKey(key) {
     if (!key || key.indexOf('ao_code_') !== 0) return null;
@@ -6199,6 +6282,8 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
 
   function noteLocalDataChange(key) {
     if (accApplying || accSeeding) return;
+    if (key === USERS_KEY || key === SESSION_KEY || key === USER_DATA_KEY || key === GUEST_SNAP_KEY) return;
+    accSchedulePersist();
     if (key === HISTORY_KEY || key === 'ao_done' || key === 'ao_records') {
       if (typeof scheduleAnalysisRender === 'function') scheduleAnalysisRender();
     }
@@ -6342,8 +6427,9 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
         }
         oldKeys.forEach((k) => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } });
       });
-      Object.keys(snap.inputs || {}).forEach((pid) => { store(inputKey(pid), snap.inputs[pid]); });
-      Object.keys(snap.drafts || {}).forEach((pid) => { store(codeKey(pid, 'c'), snap.drafts[pid]); });
+      Object.keys(snap.inputs || {}).forEach((pid) => { store('ao_input_' + pid, snap.inputs[pid]); });
+      // drafts 的键已是完整后缀（如 2-01_c），直接拼回 ao_code_ 前缀，不要再补 _c
+      Object.keys(snap.drafts || {}).forEach((pid) => { store('ao_code_' + pid, snap.drafts[pid]); });
     } finally { accApplying = false; }
     updateProgress();
     renderList();
@@ -6375,37 +6461,158 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     accRenderModal();
   }
 
-  /* ---- 存档码弹窗 ---- */
+  /* ---- 账号表单：登录 / 注册 / 已登录 ---- */
+  let accTabMode = 'login';
+  let accFormBusy = false;
+  function accShowErr(msg) {
+    const el = $('accErr');
+    if (!el) return;
+    if (!msg) { el.style.display = 'none'; el.textContent = ''; }
+    else { el.style.display = ''; el.textContent = msg; }
+  }
+  function accArchiveSection() {
+    return '<details class="acc-cfg"><summary>存档码 · 换设备带走进度 <span class="acc-cfg-sum">免联网</span></summary>' +
+      '<p class="acc-cfg-tip">在一台设备导出存档码，到另一台设备导入，进度、草稿、错题本一起带走；导入时会和当前账号的记录合并。</p>' +
+      '<div class="acc-code-btns">' +
+        '<button type="button" id="accExportBtn" class="btn">导出存档码</button>' +
+        '<button type="button" id="accImportBtn" class="btn">导入存档码</button>' +
+      '</div></details>';
+  }
+  function accBindArchiveBtns() {
+    const e = $('accExportBtn'), i = $('accImportBtn');
+    if (e) e.addEventListener('click', accExportCode);
+    if (i) i.addEventListener('click', accImportCode);
+  }
+  function accRenderLoginForm() {
+    const body = $('accBody');
+    if (!body) return;
+    const isReg = accTabMode === 'register';
+    body.innerHTML =
+      '<div class="acc-wx-hero">' +
+        '<div class="acc-wx-icon">' + (typeof AN_PIG_ICON !== 'undefined' ? AN_PIG_ICON : '🐷') + '</div>' +
+        '<h3>账号名 + 密码，登录接着刷</h3>' +
+        '<p>输入账号名和密码即可，免微信、免手机、免配置。<br>每个账号的进度、草稿、错题本各自独立。</p>' +
+      '</div>' +
+      '<div class="acc-tabs">' +
+        '<button type="button" class="acc-tab' + (isReg ? '' : ' active') + '" data-acctab="login">登录</button>' +
+        '<button type="button" class="acc-tab' + (isReg ? ' active' : '') + '" data-acctab="register">注册新账号</button>' +
+      '</div>' +
+      '<div id="accErr" class="acc-error" style="display:none"></div>' +
+      '<div class="acc-form">' +
+        '<label class="acc-field">账号名<input id="accUserName" type="text" maxlength="20" autocomplete="username" placeholder="2~20 个字符，中英文/数字/下划线"></label>' +
+        '<label class="acc-field">密码<input id="accUserPwd" type="password" autocomplete="' + (isReg ? 'new-password' : 'current-password') + '" placeholder="' + (isReg ? '至少 4 位' : '输入密码') + '"></label>' +
+        (isReg ? '<label class="acc-field">确认密码<input id="accUserPwd2" type="password" autocomplete="new-password" placeholder="再输入一次密码"></label>' : '') +
+        '<button type="button" id="accSubmitBtn" class="btn primary acc-submit">' + (isReg ? '注册并登录' : '登录') + '</button>' +
+      '</div>' +
+      accArchiveSection() +
+      '<p class="acc-privacy">账号与进度保存在本机浏览器，不上传任何服务器；换设备时用上面的存档码搬运。密码仅以哈希形式保存，不明文存储。</p>';
+    body.querySelectorAll('[data-acctab]').forEach((t) => t.addEventListener('click', () => {
+      accTabMode = t.getAttribute('data-acctab');
+      accShowErr('');
+      accRenderLoginForm();
+    }));
+    const submit = $('accSubmitBtn');
+    if (submit) submit.addEventListener('click', accSubmitAccount);
+    const u = $('accUserName');
+    if (u) u.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const p = $('accUserPwd'); if (p) p.focus(); } });
+    const p2 = $('accUserPwd2') || $('accUserPwd');
+    if (p2) p2.addEventListener('keydown', (e) => { if (e.key === 'Enter') accSubmitAccount(); });
+    accBindArchiveBtns();
+  }
+  async function accSubmitAccount() {
+    if (accFormBusy) return;
+    const name = String(($('accUserName') || {}).value || '').trim();
+    const pwd = String(($('accUserPwd') || {}).value || '');
+    const key = accKeyOf(name);
+    if (!name || name.length < 2) { accShowErr('账号名至少要 2 个字符哦～'); return; }
+    if (!/^[\u4e00-\u9fa5\w\-]+$/.test(name)) { accShowErr('账号名只能包含中英文、数字、下划线或连字符'); return; }
+    if (accTabMode === 'register') {
+      const pwd2 = String(($('accUserPwd2') || {}).value || '');
+      if (pwd.length < 4) { accShowErr('密码至少 4 位，才不容易被猜到～'); return; }
+      if (pwd !== pwd2) { accShowErr('两次输入的密码不一样，再检查一下～'); return; }
+      const users = accUsers();
+      if (users[key]) { accShowErr('这个账号名已经注册过啦，直接登录吧～'); return; }
+    } else {
+      if (!pwd) { accShowErr('请输入密码～'); return; }
+    }
+    accFormBusy = true;
+    try {
+      const users = accUsers();
+      if (accTabMode === 'register') {
+        const salt = accRandSalt();
+        users[key] = { u: name, salt, hash: await accHashPwd(pwd, salt), created: Date.now() };
+        accSaveUsers(users);
+        // 新账号继承当前游客进度，避免已刷的题白刷
+        const curSnap = accBuildSnapshot();
+        const all = load(USER_DATA_KEY, {}) || {};
+        all[key] = curSnap;
+        localStorage.setItem(USER_DATA_KEY, JSON.stringify(all));
+        accSwitchIdentity(name);
+        toast('注册成功，欢迎 ' + name + '～ 已刷进度已带入你的账号');
+      } else {
+        const rec = users[key];
+        if (!rec) { accShowErr('没有这个账号，先点「注册新账号」建一个吧～'); return; }
+        const hash = await accHashPwd(pwd, rec.salt || '');
+        if (hash !== rec.hash) { accShowErr('密码不对哦，再试一次～'); return; }
+        accSwitchIdentity(rec.u || name);
+        toast('欢迎回来，' + (rec.u || name) + '～');
+      }
+      accRenderModal();
+    } finally { accFormBusy = false; }
+  }
+  function accRenderLoggedIn() {
+    const body = $('accBody');
+    if (!body) return;
+    const name = accMe();
+    const initial = (name || 'U').slice(0, 1).toUpperCase();
+    body.innerHTML =
+      '<div class="acc-user">' +
+        '<div class="acc-user-avatar">' + esc(initial) + '</div>' +
+        '<div class="acc-user-info"><strong>' + esc(name) + '</strong><small>本机账号 · 进度自动保存到此账号</small></div>' +
+      '</div>' +
+      '<div class="acc-code-btns">' +
+        '<button type="button" id="accSwitchBtn" class="btn">切换账号</button>' +
+        '<button type="button" id="accLogoutBtn" class="btn">退出登录</button>' +
+      '</div>' +
+      accArchiveSection() +
+      '<div class="acc-sync-scope"><span>此账号独立保存</span><div class="acc-scope-tags">' +
+        ['已掌握标记', '提交记录', '做题分析记录', '代码草稿', '错题本', '自定义测试输入', '模拟考试记录'].map((x) => '<i>' + x + '</i>').join('') +
+      '</div></div>' +
+      '<p class="acc-privacy">进度保存在本机浏览器，不上传服务器。换设备时：先在另一台设备注册同名账号，再导出/导入存档码即可无缝接着刷。</p>';
+    $('accSwitchBtn').addEventListener('click', () => {
+      accSwitchIdentity(null);
+      accTabMode = 'login';
+      accShowErr('');
+      accRenderLoginForm();
+    });
+    $('accLogoutBtn').addEventListener('click', () => {
+      accSwitchIdentity(null);
+      accRenderLoginForm();
+      toast('已退出登录，切回游客进度');
+    });
+    accBindArchiveBtns();
+  }
+
+  /* ---- 弹窗与顶栏 ---- */
   function accUpdateChip() {
     const btn = $('accountBtn');
     if (!btn) return;
     const av = $('accAvatar'), lb = $('accountLabel');
-    if (av) av.textContent = '⇅';
-    if (lb) lb.textContent = '存档码';
     btn.classList.remove('logged', 'syncing', 'sync-err');
-    btn.title = '导出 / 导入存档码，换设备接着刷（免登录）';
+    if (accMe()) {
+      if (av) av.textContent = (accMe() || 'U').slice(0, 1).toUpperCase();
+      if (lb) lb.textContent = accMe();
+      btn.classList.add('logged');
+      btn.title = '账号：' + accMe() + '（点击切换 / 退出 / 存档码）';
+    } else {
+      if (av) av.textContent = '👤';
+      if (lb) lb.textContent = '登录 / 账号';
+      btn.title = '账号名 + 密码登录，进度按账号分开保存';
+    }
   }
   function accRenderModal() {
-    const body = $('accBody');
-    if (!body) return;
-    body.innerHTML =
-      '<div class="acc-wx-hero">' +
-        '<div class="acc-wx-icon">💾</div>' +
-        '<h3>存档码 · 换设备接着刷</h3>' +
-        '<p>在一台设备「导出存档码」，到另一台设备「导入」，进度、代码草稿、错题本一起带走。<br>免登录、免注册，联网不联网都能用。</p>' +
-      '</div>' +
-      '<div class="acc-code-box" style="border-top:none;margin-top:0;padding-top:0">' +
-        '<div class="acc-code-btns">' +
-          '<button type="button" id="accExportBtn" class="btn primary">导出存档码</button>' +
-          '<button type="button" id="accImportBtn" class="btn">导入存档码</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="acc-sync-scope"><span>存档内容</span><div class="acc-scope-tags">' +
-        ['已掌握标记', '提交记录', '做题分析记录', '代码草稿', '错题本', '自定义测试输入', '模拟考试记录'].map((x) => '<i>' + x + '</i>').join('') +
-      '</div></div>' +
-      '<p class="acc-privacy">平时刷题的进度会自动保存在本机浏览器，不会丢；换设备时才用到存档码。导入时会和本机记录合并，不会覆盖掉本机新做的题。</p>';
-    $('accExportBtn').addEventListener('click', accExportCode);
-    $('accImportBtn').addEventListener('click', accImportCode);
+    if (accMe()) accRenderLoggedIn();
+    else accRenderLoginForm();
   }
 
   function accBindGlobalUI() {
@@ -6418,13 +6625,16 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && mask && !mask.classList.contains('hidden')) accCloseModal();
     });
+    window.addEventListener('beforeunload', accPersistCurrent);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) accPersistCurrent(); });
   }
   function accOpenModal(tab) {
     const mask = $('accountModal');
     if (!mask) return;
+    if (tab) accTabMode = tab;
     mask.classList.remove('hidden');
     accRenderModal();
-    setTimeout(() => { const f = $('accExportBtn'); if (f) try { f.focus(); } catch (e) { /* ignore */ } }, 60);
+    setTimeout(() => { const f = $('accUserName') || $('accExportBtn'); if (f) try { f.focus(); } catch (e) { /* ignore */ } }, 60);
   }
   function accCloseModal() {
     const mask = $('accountModal');
@@ -6433,8 +6643,22 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
 
   function initAccountAndAnalysis() {
     seedHistoryIfNeeded();
+    // 恢复上次登录的账号（把该账号进度载入标准键）
+    const saved = load(SESSION_KEY, null);
+    if (saved && accUsers()[accKeyOf(saved)]) {
+      accSession = { username: accUsers()[accKeyOf(saved)].u || saved };
+    } else {
+      accSession = null;
+      localStorage.removeItem(SESSION_KEY);
+    }
     accBindGlobalUI();
     accUpdateChip();
+    // 恢复已登录账号的独立进度
+    if (accMe()) {
+      const all = load(USER_DATA_KEY, {}) || {};
+      const snap = all[accBucket()];
+      if (snap) accApplySnapshot(snap);
+    }
   }
 
 
