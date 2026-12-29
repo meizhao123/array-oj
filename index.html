@@ -452,6 +452,8 @@ select {
   padding-bottom: 6px;
 }
 .exam-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.exam-main > .exam-workspace { order: 2; }
+.exam-main > #examJudgePanel { order: 3; }
 .exam-workspace { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .save-hint { font-size: 12px; color: var(--text-soft); transition: color .3s; }
 .save-hint.flash { color: var(--green); font-weight: 600; }
@@ -669,7 +671,8 @@ select {
 #problemsView > .pv-problem { display: contents; }
 #problemsView #problemPanel { order: 1; margin-bottom: 0; }
 #problemsView .workspace { order: 2; }
-#problemsView #problemExtras { order: 3; margin-bottom: 0; }
+#problemsView .result-card { order: 3; margin-bottom: 0; }
+#problemsView #problemExtras { order: 4; margin-bottom: 0; }
 #problemExtras:empty { display: none; }
 
 /* 左右分栏：左侧题目（独立滚动），右侧编译区（独立滚动） */
@@ -725,8 +728,10 @@ select {
 #examView.split .exam-main {
   display: grid; flex: 1 1 0; min-width: 0; min-height: 0; height: 100%;
   grid-template-columns: calc((100% - 16px) * var(--split, 0.48)) 16px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   gap: 0;
 }
+#examView.split #examJudgePanel { grid-column: 1; grid-row: 2; margin: 0; min-height: 0; max-height: 46vh; overflow-y: auto; }
 #examView.split #examProblemPanel { grid-column: 1; margin: 0; min-height: 0; overflow-y: auto; }
 #examView.split .exam-split-resizer { grid-column: 2; display: flex; }
 #examView.split .exam-workspace { grid-column: 3; margin: 0; min-height: 0; overflow-y: auto; padding-right: 2px; }
@@ -739,7 +744,8 @@ select {
   #examView.split .exam-main { display: flex; flex-direction: column; gap: 16px; height: auto; }
   #examView.split #examProblemPanel { overflow: visible; }
   #examView.split .exam-split-resizer { display: none; }
-  #examView.split .exam-workspace { overflow: visible; }
+  #examView.split .exam-workspace { order: 2; overflow: visible; }
+  #examView.split #examJudgePanel { order: 3; max-height: none; overflow: visible; }
   #examView.split .editor-wrap { height: 360px; }
 }
 @media (max-width: 1080px) {
@@ -747,7 +753,7 @@ select {
   #problemsView.split > .pv-problem { display: contents; }
   #problemsView.split #problemPanel { order: 1; }
   #problemsView.split .workspace { order: 2; overflow: visible; }
-  #problemsView.split #problemExtras { order: 3; }
+  #problemsView.split #problemExtras { order: 4; }
   #problemsView.split .editor-wrap { height: 360px; }
   #problemsView.split > .split-resizer { display: none; }
 }
@@ -1612,6 +1618,10 @@ select {
         <section class="card problem-panel" id="problemPanel">
           <div class="loading">正在加载题目…</div>
         </section>
+        <!-- 运行调试 / 提交评测结果：左右分栏时显示在题目下方（左列），不遮挡右侧代码 -->
+        <div class="card result-card" id="resultCard">
+          <div class="result-empty"><div class="empty-icon">▤</div><div><strong>尚无运行结果</strong><p>写好代码后点「运行调试」，终端窗口会显示编译与程序输出；点「提交评测」在终端里逐测试点判定。</p></div></div>
+        </div>
         <!-- 测试点 / 解题思路 / 参考答案：上下布局时显示在调试界面之后 -->
         <section class="card problem-panel" id="problemExtras"></section>
       </div>
@@ -1654,10 +1664,6 @@ select {
             </div>
             <textarea id="customInput" spellcheck="false" placeholder="在这里输入任意测试数据…"></textarea>
           </div>
-        </div>
-
-        <div class="card result-card" id="resultCard">
-          <div class="result-empty"><div class="empty-icon">▤</div><div><strong>尚无运行结果</strong><p>写好代码后点「运行调试」，终端窗口会显示编译与程序输出；点「提交评测」在终端里逐测试点判定。</p></div></div>
         </div>
       </section>
     </div>
@@ -1733,6 +1739,7 @@ select {
       </aside>
       <div class="exam-main">
         <section class="card problem-panel" id="examProblemPanel"></section>
+        <div class="card result-card hidden" id="examJudgePanel"></div>
         <div class="split-resizer exam-split-resizer" id="examSplitResizer" title="拖动调整左右比例（双击恢复默认）"><span class="split-grip"><i></i><i></i><i></i><i></i><i></i></span></div>
         <div class="exam-workspace">
         <section class="card editor-card">
@@ -1763,7 +1770,6 @@ select {
             <textarea id="examCustomInput" spellcheck="false" placeholder="在这里输入任意测试数据…"></textarea>
           </div>
         </section>
-        <div class="card result-card hidden" id="examJudgePanel"></div>
         </div>
       </div>
     </div>
@@ -2611,6 +2617,8 @@ window.EXAM_PAPERS = {
     state = 'loading';
     // 若后台预下载仍在进行，先等它下完（避免判题时重复下载同一批大文件）
     if (preloadPromise) { try { await preloadPromise; } catch (e) { /* 忽略 */ } }
+    // 等 Service Worker 接管当前页：编译器内部对 wasm/sysroot 的请求会命中本地缓存
+    try { await swReady(2500); } catch (e) { /* 忽略 */ }
     loadPromise = (async () => {
       if (location.protocol === 'file:') throw unavailable('需要通过网站访问（单文件直接打开不支持）');
       let ok = false;
@@ -2807,65 +2815,156 @@ window.EXAM_PAPERS = {
     })();
     return probePromise;
   }
-  /* 后台预下载编译器大文件：按原始地址 fetch，直接利用浏览器自带的 HTTP 缓存——
-     已下载过的浏览器命中本地缓存瞬间完成（进度条只是走个过场），没缓存过才真正下载；
-     下完之后浏览器会自动持久缓存，刷新、重开都不用再下载（服务器文件未更新时）。
-     注：不再使用 gz / Service Worker / 自建 Cache Storage（已回退）。 */
+  /* 后台预下载编译器大文件（v3）：首次用 gzip 压缩包（约 28MB），优先 jsDelivr 快源、
+     失败回落本站；解压后的原始文件写入 Cache Storage 永久保存——
+     之后网站更新、刷新、重开都不再重新下载（不依赖 HTTP 缓存，不受部署刷新影响）。 */
   let preloadPromise = null;
   let preloadBytes = 0;
-  const PRELOAD_TOTAL = 94377252; // clang.wasm + lld.wasm + sysroot.tar 字节数（约 90MB）
+  let preloadFromCache = false;
+  const PRELOAD_TOTAL = 94377252; // clang.wasm + lld.wasm + sysroot.tar 原始总字节数（约 90MB）
+  const CC_CACHE = 'aoj-cc-v3';
   const CC_FILES = ['clang.wasm', 'lld.wasm', 'sysroot.tar'];
+  const CC_MIME = { 'clang.wasm': 'application/wasm', 'lld.wasm': 'application/wasm', 'sysroot.tar': 'application/x-tar' };
+  const CC_GZ_TOTAL = 29360353;   // 压缩包总字节数（约 28MB，原体积约 90MB）
+  const CC_GZ_SIZE = { 'clang.wasm': 14998030, 'lld.wasm': 8693582, 'sysroot.tar': 5668741 };
+  const CC_GZ_FILES = ['clang.wasm.gz', 'lld.wasm.gz', 'sysroot.tar.gz'];
+  const CC_SOURCES = [
+    (f) => 'https://fastly.jsdelivr.net/gh/meizhao123/array-oj@main/cc/dist/' + f,
+    (f) => 'https://testingcf.jsdelivr.net/gh/meizhao123/array-oj@main/cc/dist/' + f,
+    (f) => new URL('./dist/' + f, BASE).href
+  ];
+  let swRegPromise = null;
+  function registerSw() {
+    if (swRegPromise) return swRegPromise;
+    if (!('serviceWorker' in navigator) || location.protocol === 'file:') return Promise.resolve(false);
+    const swUrl = new URL('sw.js', location.href).href;
+    swRegPromise = navigator.serviceWorker.register(swUrl, { scope: './' })
+      .then(() => navigator.serviceWorker.ready).then(() => true).catch(() => false);
+    return swRegPromise;
+  }
+  /* 等 Service Worker 接管当前页面（最多 maxWait 毫秒）；接管后编译器内部请求会命中本地缓存 */
+  function swReady(maxWait) {
+    if (!('serviceWorker' in navigator) || location.protocol === 'file:') return Promise.resolve(false);
+    return new Promise((resolve) => {
+      if (navigator.serviceWorker.controller) return resolve(true);
+      let settled = false;
+      const fin = (v) => { if (settled) return; settled = true; resolve(v); };
+      const timer = setTimeout(() => fin(false), maxWait || 2500);
+      try {
+        navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(timer); fin(true); });
+      } catch (e) { /* ignore */ }
+      registerSw().then(() => {
+        if (navigator.serviceWorker.controller) { clearTimeout(timer); fin(true); }
+      });
+    });
+  }
+  function ccCache() { return (typeof caches !== 'undefined') ? caches : null; }
+  function ccRawUrl(f) { return new URL('./dist/' + f, BASE).href; }
+  async function ccGet(f) {
+    const c = ccCache(); if (!c) return null;
+    try { const cache = await c.open(CC_CACHE); return (await cache.match(ccRawUrl(f), { ignoreVary: true })) || null; }
+    catch (e) { return null; }
+  }
+  async function ccPut(f, buf) {
+    const c = ccCache(); if (!c) return;
+    try {
+      const cache = await c.open(CC_CACHE);
+      await cache.put(ccRawUrl(f), new Response(buf, { headers: {
+        'Content-Type': CC_MIME[f] || 'application/octet-stream',
+        'Content-Length': String(buf.byteLength)
+      } }));
+    } catch (e) { /* 配额不足或隐私模式：忽略 */ }
+  }
+  /* 依次尝试多个下载源：jsDelivr 快源限时 8 秒，本站不限时；返回已读到首块的响应 */
+  async function fetchGzWithSources(gzf) {
+    let lastErr = null;
+    for (let i = 0; i < CC_SOURCES.length; i++) {
+      const url = CC_SOURCES[i](gzf);
+      const last = i === CC_SOURCES.length - 1;
+      const ctl = last ? null : new AbortController();
+      const timer = ctl ? setTimeout(() => ctl.abort(), 8000) : null;
+      try {
+        const res = await fetch(url, ctl ? { signal: ctl.signal } : { cache: 'force-cache' });
+        if (res && res.ok && res.body) {
+          const reader = res.body.getReader();
+          const first = await reader.read();
+          if (first && !first.done && first.value && first.value.length) return { reader, first };
+          lastErr = new Error('空响应');
+        } else {
+          lastErr = new Error('HTTP ' + (res ? res.status : 'null'));
+        }
+      } catch (e) { lastErr = e; }
+      if (timer) clearTimeout(timer);
+    }
+    throw lastErr || new Error('所有下载源均不可用');
+  }
   function preloadUpdate(done) {
     const el = document.getElementById('modeText');
     if (!el) return;
-    if (done) {
-      el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已就绪（已存入浏览器缓存，刷新、重开无需重新下载），无需联网也能真实编译并逐测试点评分。';
+    if (done === 'partial') {
+      el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器下载未完成（可能网络中断），已下好的部分已永久保存；刷新页面会继续下载剩余部分。';
       return;
     }
-    const pct = Math.min(99, Math.round(preloadBytes / PRELOAD_TOTAL * 100));
+    if (done) {
+      el.textContent = preloadFromCache
+        ? '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已永久保存在本地（更新网站、刷新、重开都不用再下载），可直接判题。'
+        : '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已就绪并已永久保存到本地，以后更新网站、刷新都无需重新下载，可直接判题。';
+      return;
+    }
+    const totalMb = Math.round(CC_GZ_TOTAL / 1048576);
+    const pct = Math.min(99, Math.round(preloadBytes / CC_GZ_TOTAL * 100));
     const mb = (preloadBytes / 1048576).toFixed(1);
-    el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），正在准备编译器 ' +
-      pct + '%（' + mb + ' / 90 MB）… 已缓存过的浏览器会瞬间完成；期间也可直接提交（会等准备完自动判题）。';
+    el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），首次正在下载并永久缓存编译器 ' +
+      pct + '%（' + mb + ' / ' + totalMb + ' MB，已压缩并自动选最快线路）… 只需下载这一次，以后更新网站也不用再下；期间也可直接提交（会等下载完自动判题）。';
   }
   function preload() {
     if (preloadPromise) return preloadPromise;
     if (location.protocol === 'file:') return Promise.resolve();
     let lastTick = 0;
-    preloadPromise = Promise.all(CC_FILES.map(async (f) => {
-      try {
-        const res = await fetch(BASE + 'dist/' + f);   // 原始地址：命中浏览器缓存时瞬间完成
-        if (!res || !res.ok) return;
-        if (res.body && res.body.getReader) {
-          const reader = res.body.getReader();
+    preloadPromise = (async () => {
+      registerSw();
+      try { const c = ccCache(); if (c) { await c.delete('aoj-cc-v2'); await c.delete('aoj-cc-gz-v1'); } } catch (e) { /* 清理旧版缓存 */ }
+      // 1) 本地已完整保存 → 直接就绪（网站怎么更新都不影响）
+      const hits = await Promise.all(CC_FILES.map((f) => ccGet(f)));
+      if (hits.every(Boolean)) {
+        preloadBytes = CC_GZ_TOTAL;
+        preloadFromCache = true;
+        preloadUpdate(true);
+        return;
+      }
+      // 2) 缺哪个下哪个：gzip 压缩包 → 解压 → 原始文件写入 Cache Storage 永久保存
+      await Promise.all(CC_GZ_FILES.map(async (gzf, idx) => {
+        try {
+          if (hits[idx]) { preloadBytes += CC_GZ_SIZE[CC_FILES[idx]] || 0; return; }
+          const { reader, first } = await fetchGzWithSources(gzf);
+          const chunks = [first.value];
+          let total = first.value.length;
+          preloadBytes += total;
+          let now0 = Date.now();
+          if (now0 - lastTick > 300) { lastTick = now0; preloadUpdate(false); }
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            chunks.push(value);
+            total += value ? value.length : 0;
             preloadBytes += value ? value.length : 0;
             const now = Date.now();
             if (now - lastTick > 300) { lastTick = now; preloadUpdate(false); }
           }
-        } else {
-          preloadBytes += PRELOAD_TOTAL / CC_FILES.length;
-        }
-      } catch (e) { /* 预热失败不影响正常判题 */ }
-    })).then(() => {
-      preloadUpdate(true);
-    });
+          const merged = new Uint8Array(total);
+          let off = 0;
+          for (const ch of chunks) { merged.set(ch, off); off += ch.length; }
+          if (typeof DecompressionStream === 'undefined') throw new Error('浏览器不支持解压');
+          const ds = new Blob([merged]).stream().pipeThrough(new DecompressionStream('gzip'));
+          const raw = await new Response(ds).arrayBuffer();
+          await ccPut(CC_FILES[idx], raw);
+        } catch (e) { /* 该文件下载失败：不中断其余文件 */ }
+      }));
+      const after = await Promise.all(CC_FILES.map((f) => ccGet(f)));
+      preloadUpdate(after.every(Boolean) ? true : 'partial');
+    })();
     return preloadPromise;
   }
-  /* 一次性清理旧版自建缓存（Service Worker 与 Cache Storage），避免残留的旧缓存逻辑继续拦截请求 */
-  (async () => {
-    try {
-      if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-        const regs = await navigator.serviceWorker.getRegistrations();
-        regs.forEach((r) => { try { r.unregister(); } catch (e) { /* ignore */ } });
-      }
-      if (typeof caches !== 'undefined') {
-        await caches.delete('aoj-cc-v2');
-        await caches.delete('aoj-cc-gz-v1');
-      }
-    } catch (e) { /* ignore */ }
-  })();
   window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload, preloadReady: () => !!preloadPromise };
 })();
 </script>
@@ -4482,7 +4581,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     } else if (ONLINE) {
       $('modeText').textContent = '在线判题模式：已连接本机评测服务（server.py + gcc），C 代码由本机真实编译并逐测试点评分，运行与评测过程以终端窗口展示。';
     } else if (wasmOk) {
-      $('modeText').textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），无需联网、不依赖在线服务，只要网站能打开就能真实编译并逐测试点评分；编译器下载一次后会存入浏览器缓存，服务器文件不更新时刷新、重开都无需重复下载。';
+      $('modeText').textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），无需联网、不依赖在线服务，只要网站能打开就能真实编译并逐测试点评分；编译器下载一次后永久保存在本地，以后更新网站、刷新、重开都无需重复下载。';
       // 后台预热编译器：用户看题/写代码的工夫就把 ~90MB 编译器下完，点提交时直接判分、不再干等
       WASM_JUDGE.preload().catch(() => {});
     } else {
