@@ -3345,7 +3345,14 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     // 南昌航空大学期末模拟题组：枪弹分离，做题页不显示任何提示 / 解析 / 答案 / 测试点列表
     if (!exam && p.topic === 'nchu') {
       const extras = $('problemExtras');
-      if (extras) { extras.classList.add('hidden'); extras.innerHTML = ''; }
+      if (extras) {
+        // 枪弹分离保持不变：不给测试点 / 提示 / 答案，只提供「加入错题本」按钮
+        extras.classList.remove('hidden');
+        const added0 = (typeof wbHas === 'function') && wbHas(p.id);
+        extras.innerHTML = '<div class="final-tools"><button type="button" class="final-wb-btn' + (added0 ? ' wb-added' : '') + '" data-pid="' + esc(p.id) + '">' + (added0 ? '✓ 已在错题本' : '♡ 加入错题本') + '</button></div>';
+        const wbtn0 = extras.querySelector('.final-wb-btn');
+        if (wbtn0 && typeof wbAdd === 'function') wbtn0.addEventListener('click', () => { wbHas(p.id) ? wbRemove(p.id) : wbAdd(p.id); });
+      }
       return panel;
     }
     // 练习模式：测试点 / 解题思路 / 参考答案放在调试界面之后（#problemExtras）
@@ -3357,17 +3364,21 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       const extras = $('problemExtras');
       if (extras) {
         extras.classList.remove('hidden');
+        const addedWb = (typeof wbHas === 'function') && wbHas(p.id);
         extras.innerHTML = caseListHtml(p) +
           '<details class="hint"><summary>提示 / 解题思路（建议先自己想）</summary>' +
           '<div class="detail-body">' + esc(p.hint) + '</div></details>' +
           '<details class="reference" id="refDetails"><summary>参考答案（建议写完或调试后再看）</summary>' +
           '<div class="detail-body"><div class="ref-toolbar"><button class="btn" id="loadRefBtn">把参考代码填入编辑器</button></div>' +
-          '<pre class="ref-code" id="refCode">' + highlightCode(p.reference) + '</pre></div></details>';
+          '<pre class="ref-code" id="refCode">' + highlightCode(p.reference) + '</pre></div></details>' +
+          '<div class="final-tools"><button type="button" class="final-wb-btn' + (addedWb ? ' wb-added' : '') + '" data-pid="' + esc(p.id) + '">' + (addedWb ? '✓ 已在错题本' : '♡ 加入错题本') + '</button></div>';
         $('loadRefBtn').addEventListener('click', () => {
           practiceEditor.setCode(p.reference);
           store(codeKey(p.id, currentLang()), practiceEditor.getCode());
           toast('已填入参考代码（C）');
         });
+        const wbtn1 = extras.querySelector('.final-wb-btn');
+        if (wbtn1 && typeof wbAdd === 'function') wbtn1.addEventListener('click', () => { wbHas(p.id) ? wbRemove(p.id) : wbAdd(p.id); });
       }
     }
     return panel;
