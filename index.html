@@ -862,6 +862,10 @@ select {
 .acc-scope-tags i { font-style: normal; font-size: 11px; color: #475569; background: #f1f5f9; border-radius: 999px; padding: 3px 9px; }
 .acc-signed-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 
+/* 独立视图（期末冲刺 / 错题本 / 南昌航空大学期末模拟题组）作为 body 的 flex 子项，
+   必须允许自身滚动，否则会被 body 的 overflow:hidden 裁掉、页面划不动 */
+#finalView, #wrongView, #nchuView { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+
 /* ================= 做题分析页 ================= */
 #analysisView { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 20px 26px 52px; }
 .an-wrap { max-width: 1180px; margin: 0 auto; }
@@ -2766,7 +2770,22 @@ window.EXAM_PAPERS = {
     };
   }
 
-  window.WASM_JUDGE = { execute, judge, normOut, state: () => state };
+  /* 快速探测 cc/ 是否已部署（只做一次 HEAD 探测并缓存结果），供主程序决定引擎优先级 */
+  let probePromise = null;
+  function probe() {
+    if (state === 'ready') return Promise.resolve(true);
+    if (probePromise) return probePromise;
+    probePromise = (async () => {
+      if (location.protocol === 'file:') return false;
+      try {
+        const r = await fetch(BASE + 'dist/index.js', { method: 'HEAD', cache: 'no-store' });
+        const r2 = await fetch(BASE + 'runner.js', { method: 'HEAD', cache: 'no-store' });
+        return !!(r && r.ok && r2 && r2.ok);
+      } catch (e) { return false; }
+    })();
+    return probePromise;
+  }
+  window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe };
 })();
 </script>
 <script>
@@ -3351,6 +3370,17 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       return { status: r.status, output: r.output, error: r.error, time: r.time || 0, engine: 'server' };
     }
     let lastErr = null;
+    const wasmReady = !!(WASM_JUDGE && await WASM_JUDGE.probe());
+    // cc/ 已部署时优先用同源浏览器内编译器：零外网依赖，只要网站能打开就能编译判题
+    if (wasmReady) {
+      try {
+        const r = await WASM_JUDGE.execute(code, lang, input);
+        if (r.status === 'CE') return { status: 'CE', output: '', error: r.compileError, time: 0, engine: 'wasm' };
+        return { status: r.status, output: r.output, error: r.error, time: r.ms || 0, engine: 'wasm' };
+      } catch (e) {
+        if (!(e && e.unavailable)) lastErr = new Error((lastErr ? lastErr.message + '；' : '') + '浏览器内编译器：' + ((e && e.message) || e));
+      }
+    }
     if (ONLINE_JUDGE) {
       try {
         const r = await ONLINE_JUDGE.execute(code, input);
@@ -3358,7 +3388,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
         return { status: r.status, output: r.output, error: r.error, time: r.ms || 0, engine: 'online' };
       } catch (e) { lastErr = e; }
     }
-    if (WASM_JUDGE) {
+    if (!wasmReady && WASM_JUDGE) {
       try {
         const r = await WASM_JUDGE.execute(code, lang, input);
         if (r.status === 'CE') return { status: 'CE', output: '', error: r.compileError, time: 0, engine: 'wasm' };
@@ -3379,6 +3409,18 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       return r;
     }
     let lastErr = null;
+    const wasmReady = !!(WASM_JUDGE && await WASM_JUDGE.probe());
+    // cc/ 已部署时优先用同源浏览器内编译器：零外网依赖，只要网站能打开就能编译判题
+    if (wasmReady) {
+      try {
+        if (onProgress) onProgress('正在用浏览器内编译器（离线）编译并运行测试点…');
+        const r = await WASM_JUDGE.judge(problem, code, lang, onProgress);
+        r.engine = 'wasm';
+        return r;
+      } catch (e) {
+        if (!(e && e.unavailable)) lastErr = new Error((lastErr ? lastErr.message + '；' : '') + '浏览器内编译器：' + ((e && e.message) || e));
+      }
+    }
     if (ONLINE_JUDGE) {
       const tJudge = performance.now();
       try {
@@ -3397,9 +3439,9 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
         } catch (e) { lastErr = e; }
       }
     }
-    if (WASM_JUDGE) {
+    if (!wasmReady && WASM_JUDGE) {
       try {
-        if (onProgress) onProgress('在线执行服务暂时不可用，正在改用浏览器内编译器（首次使用需加载约 100MB 编译器，请稍候）…');
+        if (onProgress) onProgress('在线执行服务暂时不可用，正在改用浏览器内编译器（首次使用需加载约 90MB 编译器，请稍候）…');
         const r = await WASM_JUDGE.judge(problem, code, lang, onProgress);
         r.engine = 'wasm';
         return r;
@@ -4267,12 +4309,15 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       clearTimeout(t);
       ONLINE = res.ok && (await res.json()).ok === true;
     } catch (e) { ONLINE = false; }
+    const wasmOk = !!(WASM_JUDGE && await WASM_JUDGE.probe());
     if (location.protocol === 'file:') {
       $('modeText').textContent = '当前是直接双击打开（file://）：无法使用浏览器内编译器，将尝试在线执行服务（联网时由 Compiler Explorer / Wandbox / Judge0 编译运行）；全部不可用时显示参考输出、不判分。';
     } else if (ONLINE) {
       $('modeText').textContent = '在线判题模式：已连接本机评测服务（server.py + gcc），C 代码由本机真实编译并逐测试点评分，运行与评测过程以终端窗口展示。';
+    } else if (wasmOk) {
+      $('modeText').textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），无需联网、不依赖在线服务，只要网站能打开就能真实编译并逐测试点评分；首次运行需加载约 90MB 编译器（加载一次后缓存）。';
     } else {
-      $('modeText').textContent = '在线执行模式：将使用在线执行服务（Compiler Explorer 主引擎，Wandbox / Judge0 备用）编译运行；站点若部署了 cc/ 目录，在线服务全部不可用时自动改用浏览器内 Clang 编译器离线判题；全部不可用则降级为「参考输出对照」，不判分。';
+      $('modeText').textContent = '在线执行模式：将使用在线执行服务（Compiler Explorer 主引擎，Wandbox / Judge0 备用）编译运行；若网络连不上这些服务，请在本站部署 cc/ 目录以启用浏览器内离线编译器；全部不可用则降级为「参考输出对照」，不判分。';
     }
   }
 
