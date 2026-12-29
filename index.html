@@ -2785,7 +2785,18 @@ window.EXAM_PAPERS = {
     })();
     return probePromise;
   }
-  window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload: () => load() };
+  /* 后台预下载编译器大文件到浏览器缓存：页面一打开就下，用户看题/写代码的工夫就下完，点提交时无需再等下载。
+     读完即弃（不占内存），只进 HTTP 缓存；失败不影响正常判题（正常路径会自己再下）。 */
+  let preloadStarted = false;
+  function preload() {
+    if (preloadStarted) return;
+    preloadStarted = true;
+    if (location.protocol === 'file:') return;
+    ['clang.wasm', 'lld.wasm', 'sysroot.tar'].forEach((f) => {
+      fetch(BASE + 'dist/' + f).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null);
+    });
+  }
+  window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload };
 })();
 </script>
 <script>
