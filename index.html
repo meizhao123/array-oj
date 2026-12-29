@@ -3273,7 +3273,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
   }
 
   function renderResult(r, container) {
-    const box = container || box;
+    const box = container || $('resultCard');
     if (!r) return renderEmptyResult();
     if (r.error && !r.verdict) {
       box.innerHTML = '<div class="hint-line" style="color:#dc2626">' + esc(r.error) + '</div>';
