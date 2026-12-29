@@ -2605,6 +2605,8 @@ window.EXAM_PAPERS = {
     if (state === 'ready') return;
     if (loadPromise) return loadPromise;
     state = 'loading';
+    // 若后台预下载仍在进行，先等它下完（避免判题时重复下载同一批大文件）
+    if (preloadPromise) { try { await preloadPromise; } catch (e) { /* 忽略 */ } }
     loadPromise = (async () => {
       if (location.protocol === 'file:') throw unavailable('需要通过网站访问（单文件直接打开不支持）');
       let ok = false;
@@ -2786,17 +2788,51 @@ window.EXAM_PAPERS = {
     return probePromise;
   }
   /* 后台预下载编译器大文件到浏览器缓存：页面一打开就下，用户看题/写代码的工夫就下完，点提交时无需再等下载。
-     读完即弃（不占内存），只进 HTTP 缓存；失败不影响正常判题（正常路径会自己再下）。 */
-  let preloadStarted = false;
-  function preload() {
-    if (preloadStarted) return;
-    preloadStarted = true;
-    if (location.protocol === 'file:') return;
-    ['clang.wasm', 'lld.wasm', 'sysroot.tar'].forEach((f) => {
-      fetch(BASE + 'dist/' + f).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null);
-    });
+     同时在状态条显示真实进度；读完即弃（不占内存），只进 HTTP 缓存；失败不影响正常判题（正常路径会自己再下）。 */
+  let preloadPromise = null;
+  let preloadBytes = 0;
+  const PRELOAD_TOTAL = 94377252; // clang.wasm + lld.wasm + sysroot.tar 解压后总字节数（约 90MB）
+  function preloadUpdate(done) {
+    const el = document.getElementById('modeText');
+    if (!el) return;
+    if (done) {
+      el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已就绪，无需联网也能真实编译并逐测试点评分。';
+      return;
+    }
+    const pct = Math.min(99, Math.round(preloadBytes / PRELOAD_TOTAL * 100));
+    const mb = (preloadBytes / 1048576).toFixed(1);
+    el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），正在后台下载编译器 ' +
+      pct + '%（' + mb + ' / 90 MB）… 首次下载一次即可，期间也可直接提交（会等下载完自动判题）。';
   }
-  window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload };
+  function preload() {
+    if (preloadPromise) return preloadPromise;
+    if (location.protocol === 'file:') return Promise.resolve();
+    const files = ['clang.wasm', 'lld.wasm', 'sysroot.tar'];
+    let lastTick = 0;
+    preloadPromise = Promise.all(files.map(async (f) => {
+      try {
+        const res = await fetch(BASE + 'dist/' + f);
+        if (!res || !res.ok) return;
+        if (res.body && res.body.getReader) {
+          const reader = res.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            preloadBytes += value ? value.length : 0;
+            const now = Date.now();
+            if (now - lastTick > 300) { lastTick = now; preloadUpdate(false); }
+          }
+        } else {
+          const buf = await res.arrayBuffer();
+          preloadBytes += buf.byteLength;
+        }
+      } catch (e) { /* 预下载失败不影响正常判题 */ }
+    })).then(() => {
+      preloadUpdate(true);
+    });
+    return preloadPromise;
+  }
+  window.WASM_JUDGE = { execute, judge, normOut, state: () => state, probe, preload, preloadReady: () => !!preloadPromise };
 })();
 </script>
 <script>
