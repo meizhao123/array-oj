@@ -2819,6 +2819,25 @@ window.EXAM_PAPERS = {
   const CC_CACHE = 'aoj-cc-v2';
   const CC_FILES = ['clang.wasm', 'lld.wasm', 'sysroot.tar'];
   const CC_MIME = { 'clang.wasm': 'application/wasm', 'lld.wasm': 'application/wasm', 'sysroot.tar': 'application/x-tar' };
+  const CC_GZ_CACHE = 'aoj-cc-gz-v1';
+  const CC_GZ_FILES = ['clang.wasm.gz', 'lld.wasm.gz', 'sysroot.tar.gz'];
+  const CC_GZ_TOTAL = 29360353; // 压缩版总字节数（约 28MB，原始体积约 90MB）
+  function ccGzUrl(f) { return new URL('./dist/' + f, BASE).href; }
+  async function ccGzGet(f) {
+    const c = ccCache(); if (!c) return null;
+    try { const cache = await c.open(CC_GZ_CACHE); return (await cache.match(ccGzUrl(f), { ignoreVary: true })) || null; }
+    catch (e) { return null; }
+  }
+  async function ccGzPut(f, buf) {
+    const c = ccCache(); if (!c) return;
+    try {
+      const cache = await c.open(CC_GZ_CACHE);
+      await cache.put(ccGzUrl(f), new Response(buf, { headers: {
+        'Content-Type': 'application/gzip',
+        'Content-Length': String(buf.byteLength)
+      } }));
+    } catch (e) { /* 配额不足或隐私模式：忽略 */ }
+  }
   let swRegPromise = null;
   function registerSw() {
     if (swRegPromise) return swRegPromise;
@@ -2870,33 +2889,41 @@ window.EXAM_PAPERS = {
         : '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），编译器已就绪并已保存到本地缓存，以后刷新无需重新下载，可直接判题。';
       return;
     }
-    const pct = Math.min(99, Math.round(preloadBytes / PRELOAD_TOTAL * 100));
+    const totalMb = Math.round(CC_GZ_TOTAL / 1048576);
+    const pct = Math.min(99, Math.round(preloadBytes / CC_GZ_TOTAL * 100));
     const mb = (preloadBytes / 1048576).toFixed(1);
     el.textContent = '离线判题模式：已启用浏览器内 Clang 编译器（cc/ 已部署），首次正在下载并缓存编译器 ' +
-      pct + '%（' + mb + ' / 90 MB）… 只需下载这一次，以后刷新直接用本地缓存；期间也可直接提交（会等下载完自动判题）。';
+      pct + '%（' + mb + ' / ' + totalMb + ' MB，已压缩）… 只需下载这一次，以后刷新直接用本地缓存；期间也可直接提交（会等下载完自动判题）。';
   }
   function preload() {
     if (preloadPromise) return preloadPromise;
     if (location.protocol === 'file:') return Promise.resolve();
-    const files = CC_FILES;
     let lastTick = 0;
     preloadPromise = (async () => {
       registerSw();
-      // 1) 先查持久化缓存：上次已下载并保存过 → 直接就绪，不再走 0→100% 进度
-      const hits = await Promise.all(files.map((f) => ccCacheGet(f)));
-      if (hits.every(Boolean)) {
+      // 1) 老版本已完整缓存原始大文件（约 90MB）→ 直接就绪，不重下
+      const rawHits = await Promise.all(CC_FILES.map((f) => ccCacheGet(f)));
+      if (rawHits.every(Boolean)) {
         preloadBytes = PRELOAD_TOTAL;
         preloadFromCache = true;
         preloadUpdate(true);
         return;
       }
-      // 2) 没缓存：下载并写入 Cache Storage（刷新后不再重复下载）
-      await Promise.all(files.map(async (f, idx) => {
+      // 2) 压缩版（约 28MB）已缓存 → 直接就绪，不再走 0→100% 进度
+      const gzHits = await Promise.all(CC_GZ_FILES.map((f) => ccGzGet(f)));
+      if (gzHits.every(Boolean)) {
+        preloadBytes = CC_GZ_TOTAL;
+        preloadFromCache = true;
+        preloadUpdate(true);
+        return;
+      }
+      // 3) 没缓存：下载压缩版并写入 Cache Storage（刷新后不再重复下载）
+      await Promise.all(CC_GZ_FILES.map(async (f, idx) => {
         try {
-          let res = hits[idx];
+          let res = gzHits[idx];
           if (!res) {
-            // ?raw=1 让 Service Worker 不拦截本次下载（由这里负责写缓存，避免重复缓存 90MB）
-            res = await fetch(ccUrl(f) + '?raw=1', { cache: 'force-cache' });
+            // ?raw=1 让 Service Worker 不拦截本次下载（由这里负责写缓存）
+            res = await fetch(ccGzUrl(f) + '?raw=1', { cache: 'force-cache' });
             if (!res || !res.ok) return;
             const chunks = [];
             let total = 0;
@@ -2920,10 +2947,10 @@ window.EXAM_PAPERS = {
             const merged = new Uint8Array(total);
             let off = 0;
             for (const ch of chunks) { merged.set(ch, off); off += ch.length; }
-            await ccCachePut(f, merged.buffer);
+            await ccGzPut(f, merged.buffer);
             return;
           }
-          // 这个文件已在缓存里（其余文件缺失）：只累加大小，不重新下载
+          // 这个压缩包已在缓存里（其余缺失）：只累加大小，不重新下载
           const len = Number(res.headers.get('Content-Length')) || 0;
           preloadBytes += len;
         } catch (e) { /* 预下载失败不影响正常判题 */ }
