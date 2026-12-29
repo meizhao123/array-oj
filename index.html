@@ -221,7 +221,19 @@ select {
 .editor-foot .fn-hint { color: #64748b; }
 
 /* ---------- 评测结果 ---------- */
-.result-card { padding: 18px 20px; min-height: 150px; }
+.result-card { padding: 18px 20px; min-height: 150px; position: relative; }
+.result-close {
+  position: absolute; top: 8px; right: 10px; z-index: 5;
+  width: 26px; height: 26px; border-radius: 6px;
+  background: #fff; border: 1px solid var(--border); color: #64748b;
+  font-size: 13px; line-height: 24px; text-align: center; cursor: pointer;
+}
+.result-close:hover { color: #dc2626; border-color: #fca5a5; }
+.result-collapsed {
+  padding: 10px 14px; border: 1px dashed var(--border); border-radius: 8px;
+  color: #64748b; cursor: pointer; font-size: 12.5px; background: var(--surface-soft);
+}
+.result-collapsed:hover { color: var(--text); border-color: #94a3b8; }
 .result-empty { display: flex; gap: 14px; align-items: center; color: var(--text-soft); }
 .empty-icon { font-size: 28px; color: #cbd5e1; }
 .result-empty strong { color: #475569; font-size: 14px; }
@@ -452,8 +464,6 @@ select {
   padding-bottom: 6px;
 }
 .exam-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-.exam-main > .exam-workspace { order: 2; }
-.exam-main > #examJudgePanel { order: 3; }
 .exam-workspace { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .save-hint { font-size: 12px; color: var(--text-soft); transition: color .3s; }
 .save-hint.flash { color: var(--green); font-weight: 600; }
@@ -671,8 +681,7 @@ select {
 #problemsView > .pv-problem { display: contents; }
 #problemsView #problemPanel { order: 1; margin-bottom: 0; }
 #problemsView .workspace { order: 2; }
-#problemsView .result-card { order: 3; margin-bottom: 0; }
-#problemsView #problemExtras { order: 4; margin-bottom: 0; }
+#problemsView #problemExtras { order: 3; margin-bottom: 0; }
 #problemExtras:empty { display: none; }
 
 /* 左右分栏：左侧题目（独立滚动），右侧编译区（独立滚动） */
@@ -728,10 +737,8 @@ select {
 #examView.split .exam-main {
   display: grid; flex: 1 1 0; min-width: 0; min-height: 0; height: 100%;
   grid-template-columns: calc((100% - 16px) * var(--split, 0.48)) 16px minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto;
   gap: 0;
 }
-#examView.split #examJudgePanel { grid-column: 1; grid-row: 2; margin: 0; min-height: 0; max-height: 46vh; overflow-y: auto; }
 #examView.split #examProblemPanel { grid-column: 1; margin: 0; min-height: 0; overflow-y: auto; }
 #examView.split .exam-split-resizer { grid-column: 2; display: flex; }
 #examView.split .exam-workspace { grid-column: 3; margin: 0; min-height: 0; overflow-y: auto; padding-right: 2px; }
@@ -744,8 +751,7 @@ select {
   #examView.split .exam-main { display: flex; flex-direction: column; gap: 16px; height: auto; }
   #examView.split #examProblemPanel { overflow: visible; }
   #examView.split .exam-split-resizer { display: none; }
-  #examView.split .exam-workspace { order: 2; overflow: visible; }
-  #examView.split #examJudgePanel { order: 3; max-height: none; overflow: visible; }
+  #examView.split .exam-workspace { overflow: visible; }
   #examView.split .editor-wrap { height: 360px; }
 }
 @media (max-width: 1080px) {
@@ -753,7 +759,7 @@ select {
   #problemsView.split > .pv-problem { display: contents; }
   #problemsView.split #problemPanel { order: 1; }
   #problemsView.split .workspace { order: 2; overflow: visible; }
-  #problemsView.split #problemExtras { order: 4; }
+  #problemsView.split #problemExtras { order: 3; }
   #problemsView.split .editor-wrap { height: 360px; }
   #problemsView.split > .split-resizer { display: none; }
 }
@@ -1618,10 +1624,6 @@ select {
         <section class="card problem-panel" id="problemPanel">
           <div class="loading">正在加载题目…</div>
         </section>
-        <!-- 运行调试 / 提交评测结果：左右分栏时显示在题目下方（左列），不遮挡右侧代码 -->
-        <div class="card result-card" id="resultCard">
-          <div class="result-empty"><div class="empty-icon">▤</div><div><strong>尚无运行结果</strong><p>写好代码后点「运行调试」，终端窗口会显示编译与程序输出；点「提交评测」在终端里逐测试点判定。</p></div></div>
-        </div>
         <!-- 测试点 / 解题思路 / 参考答案：上下布局时显示在调试界面之后 -->
         <section class="card problem-panel" id="problemExtras"></section>
       </div>
@@ -1664,6 +1666,10 @@ select {
             </div>
             <textarea id="customInput" spellcheck="false" placeholder="在这里输入任意测试数据…"></textarea>
           </div>
+        </div>
+
+        <div class="card result-card" id="resultCard">
+          <div class="result-empty"><div class="empty-icon">▤</div><div><strong>尚无运行结果</strong><p>写好代码后点「运行调试」，终端窗口会显示编译与程序输出；点「提交评测」在终端里逐测试点判定。</p></div></div>
         </div>
       </section>
     </div>
@@ -1739,7 +1745,6 @@ select {
       </aside>
       <div class="exam-main">
         <section class="card problem-panel" id="examProblemPanel"></section>
-        <div class="card result-card hidden" id="examJudgePanel"></div>
         <div class="split-resizer exam-split-resizer" id="examSplitResizer" title="拖动调整左右比例（双击恢复默认）"><span class="split-grip"><i></i><i></i><i></i><i></i><i></i></span></div>
         <div class="exam-workspace">
         <section class="card editor-card">
@@ -1770,6 +1775,7 @@ select {
             <textarea id="examCustomInput" spellcheck="false" placeholder="在这里输入任意测试数据…"></textarea>
           </div>
         </section>
+        <div class="card result-card hidden" id="examJudgePanel"></div>
         </div>
       </div>
     </div>
@@ -3430,6 +3436,32 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
   }
   function engineTag(engine) { return '引擎：' + (ENGINE_NAME[engine] || '未标注'); }
 
+  /* 结果面板收起 / 展开：右上角 ✕ 收起（只隐藏、不销毁，数据与点击事件全保留），点窄条恢复。 */
+  function attachResultClose(box) {
+    if (!box || box.querySelector('.result-close')) return;
+    const btn = document.createElement('button');
+    btn.className = 'result-close'; btn.type = 'button'; btn.textContent = '✕';
+    btn.title = '收起这块结果（点窄条可再展开）';
+    btn.addEventListener('click', () => {
+      const bar = document.createElement('div');
+      bar.className = 'result-collapsed'; bar.setAttribute('role', 'button');
+      bar.textContent = '▸ 评测结果已收起 —— 点击展开';
+      bar.addEventListener('click', () => {
+        box.querySelectorAll('[data-aoj-collapsed]').forEach((el) => {
+          el.style.display = ''; el.removeAttribute('data-aoj-collapsed');
+        });
+        bar.remove();
+        btn.style.display = '';
+      });
+      box.querySelectorAll(':scope > *').forEach((el) => {
+        el.style.display = 'none'; el.setAttribute('data-aoj-collapsed', '1');
+      });
+      box.appendChild(bar);
+      btn.style.display = 'none';
+    });
+    box.appendChild(btn);
+  }
+
   function diffHtml(expected, actual) {
     const e = String(expected == null ? '' : expected).split('\n');
     const a = String(actual == null ? '' : actual).split('\n');
@@ -3481,6 +3513,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     if (!r) return renderEmptyResult();
     if (r.error && !r.verdict) {
       box.innerHTML = '<div class="hint-line" style="color:#dc2626">' + esc(r.error) + '</div>';
+      attachResultClose(box);
       return;
     }
     if (r.verdict === 'CE') {
@@ -3488,6 +3521,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
         '<div class="result-head"><span class="verdict ce">' + esc(statusText(r.verdict, r.verdictCN)) + '</span>' +
         '<span class="result-summary">得分 <b>0 / ' + r.fullScore + '</b> · 编译未通过，请看终端里的编译器输出</span></div>' +
         judgeTerminalHtml(r);
+      attachResultClose(box);
       return;
     }
     const isRef = r.verdict === 'REF';   // 离线参考对照：没有运行你的代码，不打分
@@ -3538,6 +3572,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       const detail = box.querySelector('[data-detail="' + firstFail + '"]');
       if (detail) detail.style.display = '';
     }
+    attachResultClose(box);
   }
 
   /* 运行调试的终端内容 */
@@ -3556,6 +3591,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
     }
     body += termLine('term-meta', engineTag(r.engine));
     (container || $('resultCard')).innerHTML = termShell('终端 — 运行调试', body);
+    attachResultClose(container || $('resultCard'));
   }
 
   function renderReferenceRun(output, reason, container) {
@@ -3565,6 +3601,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       termOut(output) +
       termLine('term-meta', engineTag('reference'));
     (container || $('resultCard')).innerHTML = termShell('终端 — 参考输出对照', body);
+    attachResultClose(container || $('resultCard'));
   }
 
   function renderTerminalError(title, message, container, retry) {
@@ -3574,6 +3611,7 @@ var PTACM=(()=>{var rr=Object.defineProperty;var lO=Object.getOwnPropertyDescrip
       '<div class="term-actions"><button class="btn ghost small term-retry" type="button">重试一次</button></div>';
     const host = container || $('resultCard');
     host.innerHTML = termShell('终端 — 运行调试', body);
+    attachResultClose(host);
     const rb = host.querySelector('.term-retry');
     if (rb) rb.addEventListener('click', () => {
       if (rb.disabled) return;
